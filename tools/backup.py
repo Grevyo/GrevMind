@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Consistent Open WebUI SQL backup; private archives, no automatic deletion."""
+import argparse, datetime, fcntl, hashlib, json, os, pathlib, shutil, sqlite3, tarfile, tempfile
+
+def backup(base):
+    base = pathlib.Path(base).resolve()
+    if not os.path.ismount("/media/SSD-SanDisk"):
+        raise RuntimeError("SSD is not mounted; backup stopped")
+    source = base / "memory/webui.db"
+    if not source.is_file():
+        raise RuntimeError("Conversation database missing")
+    out = base / "backups"
+    out.mkdir(mode=0o700, exist_ok=True)
+    if shutil.disk_usage(out).free < max(source.stat().st_size * 3, 1024**3):
+        raise RuntimeError("Insufficient backup space")
+    os.umask(0o077)
+    with open(out / ".backup.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+        final = out / ("grevmind-" + stamp + ".tar.gz")
+        partial = out / (final.name + ".partial")
+        with tempfile.TemporaryDirectory(prefix=".snapshot-", dir=out) as tmp:
+            tmp = pathlib.Path(tmp)
+            snap = tmp / "webui.db"
+            # backup() includes committed WAL transactions; no raw live DB copy.
+            with sqlite3.connect(source.as_uri()+"?mode=ro", uri=True, timeout=30) as src:
+                with sqlite3.connect(snap) as dst:
+                    src.backup(dst, pages=256, sleep=0.05)
+            with sqlite3.connect(snap) as db:
+                if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise RuntimeError("Snapshot integrity check failed")
+                counts = {}
+                for table in ("user", "chat", "memory"):
+                    counts[table] = db.execute('SELECT count(*) FROM "'+table+'"').fetchone()[0]
+            manifest = {"created_utc": stamp, "counts": counts,
+                        "scope": "Open WebUI SQL, GrevMind config, uploads; vector indexes excluded and require rebuilding",
+                        "sha256_webui_db": hashlib.sha256(snap.read_bytes()).hexdigest(),
+                        "hermes_included": False}
+            (tmp / "manifest.json").write_text(json.dumps(manifest, indent=2))
+            try:
+                with tarfile.open(partial, "w:gz") as archive:
+                    archive.add(snap, arcname="memory/webui.db")
+                    archive.add(tmp / "manifest.json", arcname="manifest.json")
+                    for rel in ("config", "memory/uploads"):
+                        p = base / rel
+                        if p.exists():
+                            archive.add(p, arcname=rel)
+                    for rel in ("code/.env", "code/compose.yaml"):
+                        if (base / rel).is_file():
+                            archive.add(base / rel, arcname=rel)
+                # Reopen and restore the SQL snapshot in temporary storage before publishing.
+                with tarfile.open(partial, "r:gz") as archive:
+                    data = archive.extractfile("memory/webui.db").read()
+                restored = tmp / "restore-test.db"
+                restored.write_bytes(data)
+                if hashlib.sha256(data).hexdigest() != manifest["sha256_webui_db"]:
+                    raise RuntimeError("Archive verification failed")
+                with sqlite3.connect(restored) as db:
+                    if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                        raise RuntimeError("Restore verification failed")
+                os.replace(partial, final)
+            except BaseException:
+                partial.unlink(missing_ok=True)
+                raise
+        status = {"completed_utc": stamp, "archive": final.name, "restore_integrity": "ok", "counts": counts}
+        status_tmp = out / ".latest-status.tmp"
+        status_tmp.write_text(json.dumps(status, indent=2))
+        os.replace(status_tmp, out / "latest-status.json")
+        print(json.dumps(status))
+        return final
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base", default="/media/SSD-SanDisk/GrevMind")
+    args = parser.parse_args()
+    backup(args.base)
