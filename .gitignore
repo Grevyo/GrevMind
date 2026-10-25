@@ -1,0 +1,7 @@
+.env
+*.db
+*.db-*
+backups/
+models/
+memory/
+logs/
