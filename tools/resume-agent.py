@@ -34,8 +34,15 @@ try:
     report["access_scope"]="administrator only during staging; separate private profiles required for other users"
     key=env.read_text().strip().split("=",1)[1]
     configpath=state/"config.yaml"
-    config=json.loads(configpath.read_text())
     oldconfig=configpath.read_text()
+    try:
+        config=json.loads(oldconfig)
+    except json.JSONDecodeError:
+        image=json.loads(compose.read_text())["services"]["agent"]["image"]
+        parsed=subprocess.check_output(["docker","run","--rm","-i","--network","none","--entrypoint","python",image,
+            "-c","import yaml,json,sys; print(json.dumps(yaml.safe_load(sys.stdin.read())))"],
+            input=oldconfig,text=True,timeout=60)
+        config=json.loads(parsed)
     stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup=B/"config"/("agent-before-context-fix-"+stamp+".json")
     save_json(backup,config)
