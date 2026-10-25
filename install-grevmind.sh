@@ -13,9 +13,9 @@ test ! -e "$BASE/code/compose.yaml" || { echo "Deployment already exists; stoppe
 IMAGE=$(sudo docker inspect grevs-coach-ollama --format '{{.Image}}')
 GPU=$(nvidia-smi --query-gpu=uuid --format=csv,noheader | head -n 1)
 test -n "$GPU"
-command -v openssl >/dev/null
+command -v od >/dev/null || { echo "Missing od utility"; exit 1; }
 umask 077
-SECRET=$(openssl rand -hex 32)
+SECRET=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 printf 'OLLAMA_IMAGE=%s\nGPU_UUID=%s\nWEBUI_SECRET_KEY=%s\n' "$IMAGE" "$GPU" "$SECRET" > "$BASE/code/.env"
 cat > "$BASE/code/compose.yaml" <<'COMPOSE'
 name: grevmind
