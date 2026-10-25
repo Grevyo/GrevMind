@@ -1,0 +1,25 @@
+{
+  "description": "Apply to the staged Hermes config; no API-server secrets included",
+  "agent": {
+    "reasoning_effort": "none",
+    "tool_use_enforcement": true
+  },
+  "model": {
+    "default": "grevmind-agent-64k:latest",
+    "provider": "custom",
+    "base_url": "http://grevmind-ollama:11434/v1",
+    "context_length": 65536
+  },
+  "custom_providers": [
+    {
+      "name": "grevmind-local",
+      "base_url": "http://grevmind-ollama:11434/v1",
+      "model": "grevmind-agent-64k:latest",
+      "api_key": "ollama",
+      "extra_body": {
+        "temperature": 0,
+        "reasoning_effort": "none"
+      }
+    }
+  ]
+}
