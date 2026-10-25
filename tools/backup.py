@@ -36,11 +36,34 @@ def backup(base):
                         "scope": "Open WebUI SQL, GrevMind config, uploads; vector indexes excluded and require rebuilding",
                         "sha256_webui_db": hashlib.sha256(snap.read_bytes()).hexdigest(),
                         "hermes_included": False}
+            agent_files = []
+            agent = base / "agent"
+            if agent.is_dir():
+                for source_db in agent.glob("*.db"):
+                    target_db = tmp / ("agent-" + source_db.name)
+                    with sqlite3.connect(source_db.as_uri()+"?mode=ro", uri=True, timeout=30) as src:
+                        with sqlite3.connect(target_db) as dst:
+                            src.backup(dst, pages=256, sleep=0.05)
+                    with sqlite3.connect(target_db) as check:
+                        if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                            raise RuntimeError("Agent database backup failed")
+                    agent_files.append((target_db, "agent/" + source_db.name))
+                for rel in ("SOUL.md", "config.yaml"):
+                    source_file = agent / rel
+                    if source_file.is_file():
+                        agent_files.append((source_file, "agent/" + rel))
+                if (agent / "memories").is_dir():
+                    for source_file in (agent / "memories").rglob("*.md"):
+                        agent_files.append((source_file, "agent/" + str(source_file.relative_to(agent))))
+                manifest["hermes_included"] = bool(agent_files)
+                manifest["agent_scope"] = "Individually consistent SQL snapshots, curated memory and identity; not one atomic cross-service snapshot"
             (tmp / "manifest.json").write_text(json.dumps(manifest, indent=2))
             try:
                 with tarfile.open(partial, "w:gz") as archive:
                     archive.add(snap, arcname="memory/webui.db")
                     archive.add(tmp / "manifest.json", arcname="manifest.json")
+                    for source_file, archive_name in agent_files:
+                        archive.add(source_file, arcname=archive_name)
                     for rel in ("config", "memory/uploads"):
                         p = base / rel
                         if p.exists():
