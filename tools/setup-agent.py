@@ -25,8 +25,11 @@ try:
     if state.exists() or compose.exists():raise RuntimeError("Agent staging already exists; inspect before retrying")
     image=json.loads(subprocess.check_output(["docker","inspect","hermes"]))[0]["Image"]
     with sqlite3.connect(B/"memory/webui.db") as db:
-        users=db.execute("select count(*) from user").fetchone()[0]
-    if users!=1:raise RuntimeError("This first profile requires exactly one existing user account")
+        accounts=db.execute("select id,role from user").fetchall()
+    admins=[uid for uid,role in accounts if role=="admin"]
+    if len(admins)!=1:raise RuntimeError("This staging profile requires exactly one administrator; ordinary user accounts are allowed")
+    admin_id=admins[0]
+    report["access_scope"]="administrator only during staging; per-user profiles required before general release"
     state.mkdir(mode=0o700);os.chown(state,999,1000)
     key=secrets.token_hex(32)
     fd=os.open(env,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
@@ -97,8 +100,44 @@ try:
     run(*dc,"restart","agent");ready()
     print("Agent tests passed. Backing up chats before connecting...",flush=True)
     run("/usr/bin/python3",str(B/"code/tools/backup.py"),user=999,group=1000,extra_groups=[1000])
+    # Register an owner-only model before adding its provider. Other accounts are preserved.
+    with sqlite3.connect(B/"memory/webui.db") as db:
+        if db.execute("select 1 from model where id=?",("GrevMind-Agent",)).fetchone():
+            raise RuntimeError("Agent model record already exists; inspect before changing")
+        now=int(time.time())
+        db.execute("insert into model (id,user_id,base_model_id,name,params,meta,updated_at,created_at,is_active) values (?,?,?,?,?,?,?,?,?)",
+            ("GrevMind-Agent",admin_id,None,"GrevMind Agent","{}",json.dumps({"description":"Private administrator staging agent; persistent memory only"}),now,now,1))
+    # Exercise the INSTALLED access-control code for every existing account.
+    access_test="""import asyncio,json,sys
+from fastapi import HTTPException
+from open_webui.models.models import Models
+from open_webui.models.users import Users
+from open_webui.utils.access_control import check_model_access
+import open_webui.config as cfg
+import open_webui.env as env
+async def main():
+ for module in (cfg,env):
+  for setting in ('BYPASS_MODEL_ACCESS_CONTROL','ENABLE_OPENAI_API_PASSTHROUGH'):
+   if getattr(module,setting,False):raise RuntimeError('Unsafe access bypass enabled: '+setting)
+ model=await Models.get_model_by_id('GrevMind-Agent')
+ if model is None:raise RuntimeError('Private agent model missing')
+ accounts=json.load(sys.stdin)
+ for uid,role in accounts:
+  user=await Users.get_user_by_id(uid)
+  try:
+   await check_model_access(user,model)
+   allowed=True
+  except HTTPException as e:
+   if e.status_code!=403:raise
+   allowed=False
+  if allowed!=(role=='admin'):raise RuntimeError('Account access isolation failed')
+ print('PASS: installed model-access enforcement allows administrator and rejects other accounts')
+asyncio.run(main())
+"""
+    run("docker","exec","-i","grevmind-web","python","-c",access_test,input=json.dumps(accounts),text=True)
+    report["tests"].append("installed model access allows administrator and rejects every other existing account")
     changes={"openai.enable":True,"openai.api_base_urls":["http://grevmind-agent:8642/v1"],"openai.api_keys":[key],
-       "openai.api_configs":{},"ui.enable_signup":False}
+       "openai.api_configs":{}}
     prior={}
     with sqlite3.connect(B/"memory/webui.db") as db:
         for k in changes:
