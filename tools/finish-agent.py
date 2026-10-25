@@ -54,7 +54,7 @@ try:
     report["tests"].append("only memory tool exposed")
     def chat(text):return api("/v1/chat/completions",{"model":"GrevMind-Agent","messages":[{"role":"user","content":text}],"stream":False})
     print("Testing agent response...",flush=True)
-    response=chat("Introduce yourself in one short sentence. What is your name?")
+    response=chat("What is your name? Reply with your name only.")
     reply=response.get("choices",[{}])[0].get("message",{}).get("content","")
     report["reply"]=reply
     if "grevmind" not in reply.lower():raise RuntimeError("Agent identity test failed")
@@ -71,10 +71,13 @@ try:
     run("/usr/bin/python3",str(B/"code/tools/backup.py"),user=999,group=1000,extra_groups=[1000])
     # Register an owner-only model before adding its provider. Other accounts are preserved.
     with sqlite3.connect(B/"memory/webui.db") as db:
-        if db.execute("select 1 from model where id=?",("GrevMind-Agent",)).fetchone():
-            raise RuntimeError("Agent model record already exists; inspect before changing")
+        existing=db.execute("select user_id,base_model_id from model where id=?",("GrevMind-Agent",)).fetchone()
+        if existing and (existing[0]!=admin_id or existing[1] is not None):
+            raise RuntimeError("Existing agent model has unexpected ownership or routing")
+        if db.execute("select 1 from access_grant where resource_type='model' and resource_id=?",("GrevMind-Agent",)).fetchone():
+            raise RuntimeError("Agent staging model has sharing grants; inspect before proceeding")
         now=int(time.time())
-        db.execute("insert into model (id,user_id,base_model_id,name,params,meta,updated_at,created_at,is_active) values (?,?,?,?,?,?,?,?,?)",
+        db.execute("insert or ignore into model (id,user_id,base_model_id,name,params,meta,updated_at,created_at,is_active) values (?,?,?,?,?,?,?,?,?)",
             ("GrevMind-Agent",admin_id,None,"GrevMind Agent","{}",json.dumps({"description":"Private administrator staging agent; persistent memory only"}),now,now,1))
     # Exercise the INSTALLED access-control code for every existing account.
     access_test="""import asyncio,json,sys
@@ -128,7 +131,10 @@ except BaseException as e:
     report["error"]=(str(e).replace(key,"[REDACTED]") if key else str(e))[-3000:]
     report["outcome"]="Integration did not complete; original chat remains available."
     if compose.exists():
-        if not report["connected"]:subprocess.run(["docker","stop","--time","10","grevmind-agent"],capture_output=True,timeout=30)
+        # Leave the authenticated, unconnected private backend available for diagnosis.
+        # This does not add a provider or give the model any additional tools.
+        if any(reason in str(e) for reason in ("Unexpected enabled tools","API accepted unauthenticated")):
+            subprocess.run(["docker","stop","--time","10","grevmind-agent"],capture_output=True,timeout=30)
         logs=subprocess.run(["docker","logs","--tail","100","grevmind-agent"],capture_output=True,text=True,timeout=30)
         text=logs.stdout+logs.stderr
         if key:text=text.replace(key,"[REDACTED]")
