@@ -10,6 +10,7 @@ def main():
     os.umask(0o077)
     config_dir=B/'config/docker-cli';config_dir.mkdir(mode=0o700,exist_ok=True)
     os.environ['DOCKER_CONFIG']=str(config_dir);os.environ['BUILDX_CONFIG']=str(config_dir/'buildx')
+    if (B/'code/tools/inventory-models.py').is_file():run('python3',str(B/'code/tools/inventory-models.py'))
     status_path=B/'discord/status.json'
     if status_path.exists():
         state=json.loads(status_path.read_text())
@@ -22,9 +23,9 @@ def main():
     image=json.loads(subprocess.check_output(['docker','inspect','grevmind-discord']))[0]['Image']
     run('docker','tag',image,'grevmind-discord:chat-base')
     build=B/'code/discord-chat-build';build.mkdir(mode=0o700,exist_ok=True)
-    for name in ('discord_bot.py','discord_chat_policy.py','discord_chat_candidate.py','conversation-personality.md','test_discord.py','probe_discord.py'):
+    for name in ('discord_bot.py','discord_chat_policy.py','discord_chat_candidate.py','discord_participation.py','conversation-personality.md','test_discord.py','probe_discord.py'):
         shutil.copyfile(B/'code/tools'/name,build/name)
-    (build/'Dockerfile').write_text('FROM grevmind-discord:chat-base\nCOPY --chown=999:1000 --chmod=0444 discord_bot.py discord_chat_policy.py discord_chat_candidate.py conversation-personality.md test_discord.py probe_discord.py /app/\n')
+    (build/'Dockerfile').write_text('FROM grevmind-discord:chat-base\nCOPY --chown=999:1000 --chmod=0444 discord_bot.py discord_chat_policy.py discord_chat_candidate.py discord_participation.py conversation-personality.md test_discord.py probe_discord.py /app/\n')
     run('docker','build','--pull=false','-t','grevmind-discord:chat-v2',str(build),timeout=600)
     candidate['services']['discord']['image']=json.loads(subprocess.check_output(['docker','image','inspect','grevmind-discord:chat-v2']))[0]['Id']
     if args.personality_gpu:
