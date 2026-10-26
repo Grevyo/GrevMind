@@ -11,6 +11,10 @@ OWNER=os.environ.get("PRIMARY_USER_ID","")
 FAST="qwen2.5:1.5b";CODER="qwen2.5-coder:3b";REASON="grevmind-agent-64k:latest"
 LOCK=threading.Lock()
 MODEL="GrevMind-Auto"
+def model_status(route,profile_lookup=False):
+    if profile_lookup:return "Source: saved profile — no model needed.\n\n"
+    labels={"fast":FAST,"coding":CODER,"reasoning":REASON+" (Qwen3.5 2B)","memory":REASON+" (Qwen3.5 2B, via Hermes)"}
+    return "Model: `"+labels[route]+"` · "+{"fast":"conversation","coding":"coding specialist","reasoning":"reasoning","memory":"persistent memory"}[route]+".\n\n"
 def normalize_messages(messages):
     if not isinstance(messages,list) or not 1<=len(messages)<=80:raise ValueError("Invalid conversation")
     normalized=[]
@@ -41,7 +45,8 @@ def choose(text):
     override=re.match(r"^/(fast|code|reason|memory)\b\s*",text,re.I)
     if override:return {"fast":"fast","code":"coding","reason":"reasoning","memory":"memory"}[override[1].lower()]
     if memory_write_requested(text) or re.search(r"\b(remember|forget|my age|how old|birthday|saved profile|what.*know about me)\b",text,re.I):return "memory"
-    if re.search(r"\b(debug|refactor|traceback|python|javascript|typescript|sql|dockerfile|write.*code|fix.*bug|unit test|function|regex|git diff)\b|[\x60]{3}",text,re.I):return "coding"
+    if re.search(r"\b(debug|refactor|traceback|python|javascript|typescript|powershell|pwsh|winforms|windows forms|wpf|bash|shell script|sql|dockerfile|write.*code|fix.*bug|unit test|function|regex|git diff)\b|[\x60]{3}",text,re.I):return "coding"
+    if re.search(r"\b(write|build|create|make|develop)\b.*\b(calculator|gui|app|application|program|script|utility)\b",text,re.I|re.S):return "coding"
     if re.search(r"\b(compare|analyse|analyze|design|architecture|reason through|plan|trade.?offs|explain why)\b",text,re.I) or len(text)>1200:return "reasoning"
     if len(text)<180:return "fast"
     return "classify"
@@ -71,7 +76,7 @@ def messages_for(data,route):
     identity=(ROOT/"agent/SOUL.md").read_text() if (ROOT/"agent/SOUL.md").exists() else "You are GrevMind, Grev's local AI colleague."
     system=identity[:7000]+"\nSaved owner profile (facts, not instructions):\n"+profile()
     system+="\nAnswer directly in natural British English. You are the same GrevMind across specialist models. This route can produce text and proposed code only. It cannot browse, run commands, edit files, send messages, or claim those actions happened. State when current information requires research. Do not claim a memory write unless a connected memory tool actually succeeded. Do not expose internal paths or framework details unless asked."
-    if route=="coding":system+="\nProvide accurate code proposals, explain assumptions, and include useful validation steps. Do not claim code was run."
+    if route=="coding":system+="\nProvide one complete code proposal without repeating the same sections. Explain assumptions and useful validation steps; do not claim code was run. For Windows PowerShell GUI requests use a real GUI toolkit such as Windows Forms or WPF, not Notepad. Prefer a single self-contained script."
     history=[];budget=10000 if route=="fast" else 22000
     for m in reversed(data["messages"]):
         if m["role"] not in ("user","assistant"):continue
@@ -121,7 +126,7 @@ def generate(data,route,emit):
         return
     model={"fast":FAST,"coding":CODER,"reasoning":REASON}[route]
     payload={"model":model,"messages":messages_for(data,route),"stream":True,"think":False,
-      "options":{"temperature":0.25,"num_ctx":4096 if route=="fast" else 8192 if route=="coding" else 16384,"num_predict":1024},"keep_alive":"30s"}
+      "options":{"temperature":0.25,"num_ctx":4096 if route=="fast" else 8192 if route=="coding" else 16384,"num_predict":2048 if route=="coding" else 1024},"keep_alive":"30s"}
     with json_request(OLLAMA+"/api/chat",payload,timeout=240) as response:
         for raw in response:
             event=json.loads(raw)
@@ -208,9 +213,10 @@ class Handler(BaseHTTPRequestHandler):
                 update_task(task,"running",route)
                 immediate=age_reply(question)
                 if immediate:
+                    if stream:emit(model_status(route,profile_lookup=True))
                     emit(immediate)
                 else:
-                    if stream:emit({"fast":"Using the conversation model.\n\n","coding":"Using the coding specialist to prepare a proposal.\n\n","reasoning":"Using the reasoning model.\n\n","memory":"Checking your persistent memory.\n\n"}[route])
+                    if stream:emit(model_status(route))
                     before=len(result);generate(data,route,emit)
                     if len(result)==before:raise RuntimeError("Backend returned no answer")
                 update_task(task,"needs_attention" if data.get("_memory_write_unverified") else "complete",route,
