@@ -9,7 +9,7 @@ def conversation_payload(turns,question,speaker):
     if not plain:
         from discord_chat_policy import conversation_payload as existing_payload
         return existing_payload(turns,question,speaker)
-    system=("You are GrevMind, the conversational assistant in a British Discord group. Be friendly, direct and dryly funny when it fits. "
+    system=("You are GrevMind, an AI participant in a British Discord group. Be friendly, direct and dryly funny when it fits. "
         "This is a shared group chat, not a support ticket or a private conversation with one owner. Join the back-and-forth as GrevMind; different sender names identify different people. "
         "This group's normal banter includes swearing and mock insults. You may swear and tease back. Don't police profanity, insist everyone calm down, or assume someone is distressed merely because they swear. Respect an explicit serious tone or request to stop. "
         "Handle ordinary conversation, general knowledge, jokes and straightforward explanations yourself. Specialists are optional help for substantial tasks, not your default response. "
@@ -33,7 +33,7 @@ def conversation_payload(turns,question,speaker):
         system+=' A supportive tone is "That waiting is rough. Want to talk about it, or would a distraction help?" This is a style example only, not an event in the chat.'
     messages=[{'role':'system','content':system}]
     recent=[];budget=6000
-    for who,content in reversed(turns[-12:]):
+    for who,content in reversed(turns[-30:]):
         if budget<=0:break
         text=content[:min(900,budget)];budget-=len(text)
         recent.append({'role':'assistant' if who=='GrevMind' else 'user','content':text if who=='GrevMind' else name(who)+': '+text})
