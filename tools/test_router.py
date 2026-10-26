@@ -48,6 +48,10 @@ def main():
         m.generate(memory_payload,"memory",memory_output.append)
         assert memory_output==["Saved to your persistent memory."]
         m.json_request=original_request
+        def fake_main(data,hint):
+            assert not any(key in data for key in ("tools","tool_choice","functions","function_call"))
+            return ("Fixture main reply","coding") if hint=="coding" else ("Fixture answer","fast")
+        m.main_reply=fake_main
         gate=threading.Event()
         def fake(data,route,emit):
             assert not any(key in data for key in ("tools","tool_choice","functions","function_call"))
@@ -84,17 +88,24 @@ def main():
             image=dict(payload,messages=[{"role":"user","content":[{"type":"image_url","image_url":{"url":"fixture"}}]}])
             assert request("/v1/chat/completions",image).code==400
             gate.clear()
+            payload["messages"]=[{"role":"user","content":"Write a Python function"}]
+            m.LOCK.acquire()
             response=request("/v1/chat/completions",payload)
-            first=response.readline()
-            assert b"choose a local model" in first and not gate.is_set()
+            received=b""
+            while b"Fixture main reply" not in received:
+                received+=response.readline()
+            assert not gate.is_set()
+            assert m.LOCK.locked()
+            m.LOCK.release()
             gate.set();remaining=response.read();response.close()
             assert b"Fixture answer" in remaining and b"[DONE]" in remaining
-            assert b"qwen2.5:1.5b" in remaining
+            assert b"qwen2.5:1.5b" in received
+            assert b"qwen2.5-coder:3b" in remaining
             tasks=json.load(request("/v1/tasks"))["tasks"]
             assert tasks[0]["status"]=="complete"
             payload["stream"]=False
             normal=json.load(request("/v1/chat/completions",payload))
-            assert normal["choices"][0]["message"]["content"]=="Fixture answer"
-            print("PASS: routing, dated age response, authentication, cross-owner rejection, unapproved model rejection and caller-tool isolation, acknowledgement before provider completion, complete SSE and durable task state")
+            assert normal["choices"][0]["message"]["content"].endswith("Fixture answer")
+            print("PASS: routing, owner isolation, caller-tool isolation, real main-reply stage before specialist completion, main reply while worker lock held, complete SSE and durable task state")
         finally:gate.set();server.shutdown();server.server_close()
 if __name__=="__main__":main()
