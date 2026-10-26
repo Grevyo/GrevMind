@@ -1,0 +1,50 @@
+# Deployment and verification
+
+The root compose.yaml is the new deployment source. It runs a pinned llama.cpp runtime image and the common core; the Discord adapter is an explicit optional profile. Existing installations are not overwritten by the source restructure.
+
+## Before applying
+
+1. Check GPU/container/SSD inventory. Do not unload another application's model or change its GPU settings automatically.
+2. Run tools/prepare_runtime.py to obtain the verified CUDA 12.8 release under /media/SSD-SanDisk/GrevMind/runtime/b11905. The standalone library probe must succeed.
+3. Run tools/benchmark_models.py with the source config directory. Read the full JSON conversations and actual server logs, including CPU/GPU buffers and timings. The benchmark is temporary and stops its own model process on completion.
+4. Select only a measured candidate with tools/select_model.py CANDIDATE --quality-reviewed. It checks complete replay/timing evidence and same-model deep-mode capability. This does not deploy anything.
+5. Stage the exact branch files under /media/SSD-SanDisk/GrevMind/code/rework, preserving the real compose/config/source structure. Never copy .env, private profiles, model weights, recordings or live databases into Git.
+
+## Installer
+
+```sh
+cd /media/SSD-SanDisk/GrevMind/code/rework
+sudo sh install.sh
+```
+
+Without --apply this is a preflight only, with no file or container changes. Until a benchmark-selected model exists the expected result is STOP: no benchmark-selected conversation model; deployment refused.
+
+```sh
+sudo sh install.sh --apply
+```
+
+This performs a consistent database/config backup, preserves or creates local adapter keys in .env, validates Compose and builds/applies only the new llama/core services. The pinned binary assets are packaged in an Ubuntu 24.04 container, with an explicit single-card NVIDIA device request, CUDA_VISIBLE_DEVICES and split-mode none. The model directory is read-only. No host packages or Docker daemon settings are changed.
+
+The installer is resumable after build/download failures and never overwrites existing adapter keys. A repeat with identical configuration should reuse build layers and preserve running container IDs, but that must be verified live; no passed idempotency claim exists yet.
+
+## Open WebUI
+
+Use its administrator Connections settings to add the local OpenAI-compatible provider `http://grevmind-core:8000/v1` on grevmind_default, with WEB_API_KEY from the private server .env. Expose/select only grevmind once the new connection is verified. Existing WebUI provider configuration is persistent; do not assume changing an environment variable replaces it. No tool here writes into webui.db.
+
+For owner profile use, enable forwarding of the authenticated WebUI user ID and set PRIMARY_USER_ID to that exact owner. The optional confirmed profile belongs in /media/SSD-SanDisk/GrevMind/config/private/web-profile.md. If the owner header does not match, no profile is injected. Never mount that directory into Discord.
+
+## Discord
+
+The thin Python text adapter calls the same core endpoint with a separate local key. It does not call any Ollama or llama.cpp backend directly and has no personality prompt. It records public transcripts in discord/shared-core/conversation.sqlite, with distinct speaker names and clean assistant text. A later voice adapter must use this same public store and service. Existing channel-v2.db remains intact until an explicit transcript migration is reviewed; no private web-memory import is performed.
+
+Stop only the old grevmind-discord before enabling the new profile, to avoid two text responders. Verify new gateway identity, permitted server/channel, message delivery and routing source attribution. Roll back by stopping the new adapter and starting the original container; do not delete either transcript database.
+
+## Tests and evidence
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+These are fake-provider behavioural tests. They do not establish live quality or latency. Real model, WebUI, Discord and voice acceptance results are tracked separately in docs/rework-validation.md.
+
+Docker logs rotate at 10 MB × 3 using the local driver. The core emits routing metadata without conversation text; the same decisions are recorded in core/routing.sqlite. Docker-managed logs/images stay at the existing Docker root; application databases, runtime assets, model files and backups remain on the SSD.

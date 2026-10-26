@@ -75,6 +75,14 @@ def backup(base):
                 with sqlite3.connect(target_db) as check:
                     if check.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise RuntimeError('Discord database backup failed')
                 agent_files.append((target_db,'discord/'+discord_db.name))
+            for relative in ('core', 'discord/shared-core'):
+                for source_db in (base / relative).glob('*.sqlite'):
+                    target_db=tmp/(relative.replace('/','-')+'-'+source_db.name)
+                    with sqlite3.connect(source_db.as_uri()+'?mode=ro',uri=True,timeout=30) as src:
+                        with sqlite3.connect(target_db) as dst:src.backup(dst)
+                    with sqlite3.connect(target_db) as check:
+                        if check.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise RuntimeError('Shared-core database backup failed')
+                    agent_files.append((target_db,relative+'/'+source_db.name))
             (tmp / "manifest.json").write_text(json.dumps(manifest, indent=2))
             try:
                 with tarfile.open(partial, "w:gz") as archive:
@@ -86,7 +94,7 @@ def backup(base):
                         p = base / rel
                         if p.exists():
                             archive.add(p, arcname=rel,filter=lambda entry: None if entry.name=='config/docker-cli' or entry.name.startswith('config/docker-cli/') else entry)
-                    for rel in ("code/.env", "code/compose.yaml", "code/router.compose.json", "code/agent.compose.json", "code/voice.compose.yaml", "code/voice-api.compose.json", "code/main-cpu.compose.json", "code/discord.compose.json"):
+                    for rel in ("code/.env", "code/rework/.env", "code/rework/compose.yaml", "code/compose.yaml", "code/router.compose.json", "code/agent.compose.json", "code/voice.compose.yaml", "code/voice-api.compose.json", "code/main-cpu.compose.json", "code/discord.compose.json"):
                         if (base / rel).is_file():
                             archive.add(base / rel, arcname=rel)
                 # Reopen and restore the SQL snapshot in temporary storage before publishing.
@@ -115,5 +123,6 @@ if __name__ == "__main__":
     parser.add_argument("--base", default="/media/SSD-SanDisk/GrevMind")
     args = parser.parse_args()
     backup(args.base)
+
 
 

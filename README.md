@@ -25,3 +25,5 @@ The P2000 is reserved for a measured RAM-expert/GPU-attention llama.cpp candidat
 Text and voice share public server context. Private web conversations/profile are not included in Discord context. Voice raw audio must remain transient; conversation dataset collection is disabled unless approved separately.
 
 No model is selected simply because it fits RAM. Candidate benchmarks must report complete conversation samples, first-content latency, decode speed, RAM, VRAM, and cache behaviour. Targets are 8 generated tokens/s, <2 s warm first content, and <2.5 s end-of-speech to first voice audio; these are unverified acceptance targets, not promises.
+
+Deployment and verification: [docs/deployment.md](docs/deployment.md). Actual results and unfinished acceptance checks: [docs/rework-validation.md](docs/rework-validation.md).
