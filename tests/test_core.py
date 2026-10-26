@@ -1,0 +1,73 @@
+import json,pathlib,sqlite3,tempfile,unittest
+from grevmind.core import Core
+from grevmind.history import clean,footer,turns,override
+from grevmind.participation import Participation
+from grevmind.public_history import PublicHistory
+
+class FakeModel:
+    def __init__(self):self.received=[];self.mode=None;self.fail=False;self.count=500
+    def tokens(self,messages):return self.count
+    def stream(self,messages,settings,deep=False,usage=None):
+        self.received=messages;self.mode=deep
+        if self.fail:raise OSError('fixture model unavailable')
+        usage.update(prompt_tokens=500,completion_tokens=8)
+        yield 'A proper answer. ';yield 'Another sentence.'
+
+class CoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.root=pathlib.Path(self.tmp.name)
+        config=self.root/'config';config.mkdir()
+        settings=json.loads(pathlib.Path('config/chat.json').read_text());settings['model']='fixture-30b';settings['supports_thinking']=True
+        (config/'chat.json').write_text(json.dumps(settings));(config/'SOUL.md').write_text('Shared identity')
+        self.model=FakeModel();self.core=Core(config,self.root/'state',self.model)
+    def tearDown(self):self.tmp.cleanup()
+    def test_all_history_and_clean_delivery_metadata(self):
+        messages=[{'role':'user','content':'Earlier fact '+str(i)} for i in range(100)]
+        messages.insert(1,{'role':'assistant','content':'Earlier answer'+footer('old','fast','fixture')})
+        result=list(self.core.respond(messages));content=''.join(result)
+        self.assertEqual(len(self.model.received),102)
+        self.assertIn('Earlier fact 0',str(self.model.received))
+        self.assertNotIn('grevmind:meta',str(self.model.received))
+        self.assertEqual(clean(content),'A proper answer. Another sentence.')
+        self.assertIn('fixture-30b',content)
+    def test_discord_has_shared_personality_but_no_web_profile(self):
+        list(self.core.respond([{'role':'user','content':'Hi','name':'George'}],source='discord-text',profile='PRIVATE FACT'))
+        self.assertTrue(self.model.received[0]['content'].startswith('Shared identity'))
+        self.assertNotIn('PRIVATE FACT',str(self.model.received))
+        self.assertEqual(self.model.received[1]['content'],'George: Hi')
+    def test_override_works_with_speaker_names(self):
+        content=''.join(self.core.respond([{'role':'user','name':'George','content':'/deep think this through'}],source='discord-text'))
+        self.assertTrue(self.model.mode);self.assertNotIn('/deep',str(self.model.received))
+        self.assertIn('deep',content)
+        list(self.core.respond([{'role':'user','content':'/fast explain this in depth'}]));self.assertFalse(self.model.mode)
+    def test_backend_failure_is_clear_and_recorded(self):
+        self.model.fail=True
+        self.assertIn('did not complete',''.join(self.core.respond([{'role':'user','content':'Hello'}])))
+        with self.core.db() as db:self.assertEqual(db.execute('SELECT status FROM routing').fetchone()[0],'failed')
+    def test_context_overflow_does_not_silently_discard_history(self):
+        self.model.count=10000
+        self.assertIn('haven’t silently removed',''.join(self.core.respond([{'role':'user','content':'Long document'}])))
+        self.assertEqual(self.model.received,[])
+    def test_voice_omits_footer(self):
+        content=''.join(self.core.respond([{'role':'user','content':'Hi'}],source='discord-voice',voice=True))
+        self.assertNotIn('grevmind:meta',content)
+    def test_public_store_separates_servers_and_is_idempotent(self):
+        store=PublicHistory(self.root/'public.sqlite')
+        store.record('1','server-a','user','George','Hi')
+        store.record('1','server-a','user','George','Hi')
+        store.record('2','server-b','user','Brev','Private to other server')
+        store.record('3','server-a','assistant','GrevMind','Hello'+footer('m','fast','r'),'voice')
+        self.assertEqual(len(store.turns('server-a')),2)
+        self.assertNotIn('server-b',str(store.turns('server-a')))
+        self.assertEqual(store.turns('server-a')[-1]['content'],'Hello')
+    def test_participation_stops_and_handles_peer_conversation(self):
+        clock=[1000];p=Participation(clock=lambda:clock[0])
+        self.assertEqual(p.decide('s','a','GrevMind, hello'),'direct');p.spoke('s','a')
+        self.assertEqual(p.decide('s','a','What do you mean?'),'direct')
+        self.assertEqual(p.decide('s','b','How is your dinner?',reply_to_person=True),'silent')
+        p.observed('s','b');self.assertEqual(p.decide('s','a','What now?'),'silent')
+        self.assertEqual(p.decide('s','a','GrevMind shut up'),'stop')
+        self.assertEqual(p.decide('s','a','What?'),'silent')
+        self.assertEqual(p.decide('s','a','GrevMind, come back'),'direct')
+
+if __name__=='__main__':unittest.main()
