@@ -63,6 +63,37 @@ def classify(text):
         route=json.loads(d["message"]["content"])["route"]
         return route if route in ("fast","coding","reasoning") else "reasoning"
     except (OSError,ValueError,KeyError):return "reasoning"
+
+def main_reply(data,hint):
+    question=next(m["content"] for m in reversed(data["messages"]) if m["role"]=="user")
+    direct=age_reply(question)
+    system=("You are GrevMind, Grev's familiar AI colleague. Speak natural British English, warmly and directly, with occasional fitting banter. "
+      "Respond to the user's actual message, not a generic greeting. You are the MAIN conversational model. "
+      "For ordinary conversation, give the complete answer in at most 60 words and choose fast. "
+      "For coding, reasoning or memory work, give a personal, task-specific first response in at most 30 words describing what you will do next; then choose the specialist. NEVER write code or the specialist answer in this first response. "
+      "Never claim work or a memory write is complete before the specialist runs. No cloud or execution tools are available. "
+      "Do not claim you switched models just because models were mentioned. Return JSON containing reply and route only. "
+      "Route hint: "+hint+". Preserve explicit coding/memory intent.\nSaved user profile:\n"+profile()[:1800])
+    if direct:system+="\nKnown profile answer: "+direct+" Give this answer naturally and choose fast."
+    history=[m for m in data["messages"] if m["role"] in ("user","assistant")][-5:]
+    examples=[{"role":"user","content":"Build a small Windows calculator."},
+      {"role":"assistant","content":json.dumps({"reply":"I'll put together a proper little calculator window, with the basic operations and clear error handling. I'll use the coding specialist for the script.","route":"coding"})}]
+    payload={"model":FAST,"stream":False,"format":{"type":"object","properties":{"reply":{"type":"string","maxLength":320},"route":{"type":"string","enum":["fast","coding","reasoning","memory"]}},"required":["reply","route"],"additionalProperties":False},
+      "messages":[{"role":"system","content":system}]+examples+history,
+      "options":{"temperature":0.35,"num_ctx":4096,"num_predict":320},"keep_alive":"30m"}
+    with json_request(OLLAMA+"/api/chat",payload,timeout=90) as response:result=json.loads(json.load(response)["message"]["content"])
+    if not isinstance(result.get("reply"),str) or not result["reply"].strip():raise RuntimeError("Main assistant returned no reply")
+    route=result.get("route")
+    if route not in ("fast","coding","reasoning","memory"):route="reasoning"
+    if hint in ("coding","memory"):route=hint
+    if direct:route="fast"
+    reply=result["reply"].split("```",1)[0].strip()
+    if not reply:raise RuntimeError("Main assistant did not return a conversational reply")
+    return reply,route
+
+def background_task(data):
+    text="\n".join(m["content"] for m in data["messages"] if m["role"]=="system")
+    return bool(re.search(r"###\s*Task:|generate.{0,60}(?:chat title|follow.up questions|tags)",text,re.I|re.S))
 def age_reply(text):
     if memory_write_requested(text):return None
     if not re.search(r"\b(how old|my age|what age)\b",text,re.I):return None
@@ -125,8 +156,9 @@ def generate(data,route,emit):
             emit("Saved to your persistent memory." if verified else "I couldn’t verify a successful memory update, so I won’t claim that it was saved. Please retry the memory request.")
         return
     model={"fast":FAST,"coding":CODER,"reasoning":REASON}[route]
-    payload={"model":model,"messages":messages_for(data,route),"stream":True,"think":False,
-      "options":{"temperature":0.25,"num_ctx":4096 if route=="fast" else 8192 if route=="coding" else 16384,"num_predict":2048 if route=="coding" else 1024},"keep_alive":"30s"}
+    housekeeping=background_task(data)
+    payload={"model":model,"messages":data["messages"] if housekeeping else messages_for(data,route),"stream":True,"think":False,
+      "options":{"temperature":0.25,"num_ctx":4096 if route=="fast" else 8192 if route=="coding" else 16384,"num_predict":160 if housekeeping else 2048 if route=="coding" else 1024},"keep_alive":"30m" if route=="fast" else "2m"}
     with json_request(OLLAMA+"/api/chat",payload,timeout=240) as response:
         for raw in response:
             event=json.loads(raw)
@@ -201,27 +233,30 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if stream:
                 self.send_response(200);self.send_header("Content-Type","text/event-stream");self.send_header("Cache-Control","no-cache");self.send_header("X-Accel-Buffering","no");self.send_header("Connection","close");self.end_headers();started=True
-                emit("I’m on it. I’ll choose a local model and work through this.\n\n")
-            acquired=LOCK.acquire(blocking=False)
-            if not acquired:
-                if stream:emit("Another request is using the model. I’m waiting for it to finish.\n\n")
-                acquired=LOCK.acquire(timeout=240)
-            if not acquired:raise RuntimeError("Model queue timed out")
-            try:
-                route=choose(question)
-                if route=="classify":route=classify(question)
-                update_task(task,"running",route)
-                immediate=age_reply(question)
-                if immediate:
-                    if stream:emit(model_status(route,profile_lookup=True))
-                    emit(immediate)
-                else:
-                    if stream:emit(model_status(route))
-                    before=len(result);generate(data,route,emit)
-                    if len(result)==before:raise RuntimeError("Backend returned no answer")
-                update_task(task,"needs_attention" if data.get("_memory_write_unverified") else "complete",route,
-                    "Memory update was not verified" if data.get("_memory_write_unverified") else None)
-            finally:LOCK.release()
+            hint=choose(question)
+            update_task(task,"responding",hint)
+            if background_task(data):
+                route="fast"
+                before=len(result);generate(data,route,emit)
+                if len(result)==before:raise RuntimeError("Backend returned no answer")
+            else:
+                if stream:emit("Model: `"+FAST+"` · main assistant.\n\n")
+                reply,route=main_reply(data,hint)
+                emit(reply)
+                if route!="fast":
+                    if stream:emit("\n\n"+model_status(route))
+                    acquired=LOCK.acquire(blocking=False)
+                    if not acquired:
+                        emit("\n\nThe specialist is finishing another request. I’m keeping this task queued.\n\n")
+                        acquired=LOCK.acquire(timeout=240)
+                    if not acquired:raise RuntimeError("Specialist queue timed out")
+                    try:
+                        update_task(task,"running",route)
+                        before=len(result);generate(data,route,emit)
+                        if len(result)==before:raise RuntimeError("Backend returned no answer")
+                    finally:LOCK.release()
+            update_task(task,"needs_attention" if data.get("_memory_write_unverified") else "complete",route,
+                "Memory update was not verified" if data.get("_memory_write_unverified") else None)
             if stream:
                 final={"id":"chatcmpl-"+task,"object":"chat.completion.chunk","created":created,"model":MODEL,"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
                 self.wfile.write(("data: "+json.dumps(final)+"\n\ndata: [DONE]\n\n").encode());self.wfile.flush();self.close_connection=True
@@ -238,6 +273,6 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     if len(KEY)<32 or not OWNER:raise RuntimeError("Router requires a strong key and a bound owner")
     os.umask(0o077)
-    with db() as c:c.execute("update task set status='interrupted',error='Router restarted before completion',updated=? where status in ('queued','running')",(time.time(),))
+    with db() as c:c.execute("update task set status='interrupted',error='Router restarted before completion',updated=? where status in ('queued','responding','running')",(time.time(),))
     ThreadingHTTPServer(("0.0.0.0",8000),Handler).serve_forever()
 if __name__=="__main__":main()
