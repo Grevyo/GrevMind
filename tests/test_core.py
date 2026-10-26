@@ -81,9 +81,18 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(p.decide('s','a','GrevMind, hello'),'direct');p.spoke('s','a')
         self.assertEqual(p.decide('s','a','What do you mean?'),'direct')
         self.assertEqual(p.decide('s','b','How is your dinner?',reply_to_person=True),'silent')
-        p.observed('s','b');self.assertEqual(p.decide('s','a','What now?'),'silent')
+        p.observed('s','b');self.assertEqual(p.decide('s','a','What now?'),'consider')
+        p.considered('s');self.assertEqual(p.decide('s','a','What now?'),'silent')
         self.assertEqual(p.decide('s','a','GrevMind shut up'),'stop')
         self.assertEqual(p.decide('s','a','What?'),'silent')
         self.assertEqual(p.decide('s','a','GrevMind, come back'),'direct')
+    def test_optional_interjection_can_be_silent_without_posting_metadata(self):
+        class Silent(FakeModel):
+            def stream(self,*args,usage=None,**kwargs):
+                usage.update(prompt_tokens=100,completion_tokens=3);yield '[SILENCE]'
+        self.core.client=Silent()
+        result=''.join(self.core.respond([{'role':'user','content':'Anyone know the latest score?'}],source='discord-text',optional=True))
+        self.assertEqual(result,'')
+        with self.core.db() as db:self.assertEqual(db.execute('SELECT status FROM routing').fetchone()[0],'silent')
 
 if __name__=='__main__':unittest.main()

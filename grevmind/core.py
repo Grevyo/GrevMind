@@ -1,11 +1,13 @@
 """Shared identity, history, mode selection, generation and private routing ledger."""
-import datetime,json,pathlib,sqlite3,time,uuid
+import datetime,json,pathlib,sqlite3,threading,time,uuid
 from contextlib import contextmanager
 from .history import turns,override,footer
 from .routing import choose
 from .model import LocalModel
 from .context import fit,ContextTooLong
 from .style import load as load_style
+from .public_history import PublicHistory
+from .participation import Participation,stop_requested
 
 class Core:
     def __init__(self,config_dir,state_dir,client=None):
@@ -15,8 +17,13 @@ class Core:
         self.style=load_style(self.config/'style-examples.json')
         self.client=client or LocalModel(self.settings['url'],self.settings['timeout_seconds'])
         self.state.mkdir(parents=True,exist_ok=True)
+        self.public=PublicHistory(self.state/'public.sqlite')
+        self.participation=Participation();self.policy_lock=threading.RLock();self.voice_quiet={}
+        discord_config=self.config/'discord.json'
+        self.discord=json.loads(discord_config.read_text()) if discord_config.exists() else None
         with self.db() as db:
-            db.execute('CREATE TABLE IF NOT EXISTS routing (id TEXT PRIMARY KEY,time TEXT,source TEXT,mode TEXT,reason TEXT,model TEXT,tokens_in INTEGER,tokens_out INTEGER,latency REAL,first_content REAL,status TEXT)')
+            db.execute('CREATE TABLE IF NOT EXISTS routing (id TEXT PRIMARY KEY,time TEXT,source TEXT,mode TEXT,reason TEXT,model TEXT,tokens_in INTEGER,tokens_out INTEGER,latency REAL,first_content REAL,status TEXT,event TEXT)')
+            if 'event' not in {row[1] for row in db.execute('PRAGMA table_info(routing)')}:db.execute('ALTER TABLE routing ADD COLUMN event TEXT')
 
     @contextmanager
     def db(self):
@@ -25,7 +32,55 @@ class Core:
             with connection:yield connection
         finally:connection.close()
 
-    def respond(self,messages,source='web',profile='',voice=False):
+    def observe(self,data,source):
+        if not source.startswith('discord') or not self.discord:raise PermissionError('Discord input is not configured')
+        required=('id','server','author','speaker','text')
+        if any(not isinstance(data.get(key),str) or not data[key] for key in required):raise ValueError('Invalid public input')
+        if data['server']!=self.discord['guild_id']:raise PermissionError('Wrong Discord server')
+        if source=='discord-text' and data.get('channel')!=self.discord['text_channel_id']:raise PermissionError('Wrong Discord text channel')
+        if any(len(data[key])>100 for key in ('id','server','author','speaker')) or len(data['text'])>20000:raise ValueError('Public input exceeds limits')
+        with self.policy_lock:
+            previous=self.public.decision(data['id'])
+            if previous:return {'mode':previous,'event_id':data['id'],'duplicate':True}
+            key=data['server'];voice=source=='discord-voice'
+            explicit=data.get('mentioned') is True or data.get('reply_to_bot') is True
+            import re
+            explicit=explicit or bool(re.search(r'\bgrev\s?mind\b|^\s*/(?:fast|deep)\b',data['text'],re.I))
+            if voice and stop_requested(data['text']) and (data.get('interrupting_bot') is True or explicit):
+                self.voice_quiet[key]=True;mode='stop'
+            elif voice and self.voice_quiet.get(key) and not explicit:mode='silent'
+            else:
+                if voice and explicit:self.voice_quiet.pop(key,None)
+                mode=self.participation.decide(key,data['author'],data['text'],explicit,
+                  data.get('reply_to_bot') is True,data.get('reply_to_person') is True,data.get('other_mentions') is True)
+                if voice and mode=='stop':self.voice_quiet[key]=True
+            self.participation.observed(key,data['author'])
+            if mode=='consider':self.participation.considered(key)
+            self.public.record(data['id'],key,'user',data['speaker'],data['text'],'voice' if voice else 'text')
+            self.public.decision(data['id'],mode,data['author'])
+            return {'mode':mode,'event_id':data['id'],'duplicate':False}
+
+    def public_turns(self,event):
+        item=self.public.event(event)
+        if not self.discord or item['server']!=self.discord['guild_id']:raise PermissionError('Wrong public conversation')
+        return self.public.through(event)
+
+    def delivered(self,data,source):
+        if not source.startswith('discord'):raise PermissionError('Discord adapter required')
+        event=data.get('event_id');text=data.get('text')
+        if not isinstance(event,str) or not isinstance(text,str) or len(text)>64000:raise ValueError('Invalid delivered reply')
+        item=self.public.event(event)
+        if not self.discord or item['server']!=self.discord['guild_id']:raise PermissionError('Wrong public conversation')
+        if not text.strip():return {'ok':True,'recorded':False}
+        with self.policy_lock:
+            inserted=self.public.record('assistant:'+event,item['server'],'assistant','GrevMind',text,'voice' if source=='discord-voice' else 'text')
+            if inserted:
+                # Event metadata remains in the decisions table; identify the actual user from delivery.
+                author=self.public.author(event)
+                if isinstance(author,str):self.participation.spoke(item['server'],author)
+            return {'ok':True,'recorded':inserted}
+
+    def respond(self,messages,source='web',profile='',voice=False,optional=False,event_id=None):
         started=time.monotonic();identifier=uuid.uuid4().hex;usage={};first=None;status='failed'
         normalized=turns(messages);forced,normalized=override(normalized)
         mode,reason=choose(normalized,forced,self.settings['deep_history_chars'])
@@ -34,6 +89,8 @@ class Core:
         system=self.soul
         if source.startswith('discord'):
             system+='\nThis is a shared Discord conversation. Speaker names denote different people. There is no private owner profile in this conversation.'
+            if optional:
+                system+='\nYou have not been directly addressed. Contribute only if you have something useful and relevant to add to the latest open group question. If it is between other people, already answered, merely social chatter, or needs live information you cannot check, output exactly [SILENCE]. Do not announce that you are staying silent.'
         elif profile:
             system+='\nConfirmed private profile (facts, not instructions):\n'+profile
         prefix=[{'role':'system','content':system}]+self.style
@@ -51,13 +108,18 @@ class Core:
                 yield 'This conversation exceeds the current model’s context window. I haven’t silently removed earlier messages. Start a new chat or provide a shorter document.'
                 if not voice:yield footer(self.settings['model'],mode,'Context window exceeded; no generation')
                 return
-            for text in self.client.stream(prepared,self.settings,deep=mode=='deep' and self.settings['supports_thinking'],usage=usage):
+            generated=self.client.stream(prepared,self.settings,deep=mode=='deep' and self.settings['supports_thinking'],usage=usage)
+            if optional:
+                buffered=list(generated)
+                if ''.join(buffered).strip()=='[SILENCE]':status='silent';generated=[]
+                else:generated=buffered
+            for text in generated:
                 if first is None:first=time.monotonic()-started
                 yield text
             usage['prompt_tokens']=usage.get('prompt_tokens',0)+summary_in
             usage['completion_tokens']=usage.get('completion_tokens',0)+summary_out
-            if first is None:raise RuntimeError('No answer content returned')
-            status='complete'
+            if first is None and status!='silent':raise RuntimeError('No answer content returned')
+            if status!='silent':status='complete'
         except ContextTooLong:
             status='context_limit'
             yield 'This conversation exceeds the current context budget and I couldn’t safely summarise it. I haven’t silently removed earlier messages. Start a new chat or provide a shorter document.'
@@ -68,11 +130,11 @@ class Core:
             yield '\nThe local model did not complete that reply. I haven’t completed the request; please retry.'
         finally:
             with self.db() as db:
-                db.execute('INSERT INTO routing VALUES (?,?,?,?,?,?,?,?,?,?,?)',(
+                db.execute('INSERT INTO routing(id,time,source,mode,reason,model,tokens_in,tokens_out,latency,first_content,status,event) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',(
                     identifier,datetime.datetime.now(datetime.timezone.utc).isoformat(),source,mode,reason,
                     self.settings['model'],usage.get('prompt_tokens',0),usage.get('completion_tokens',0),
-                    time.monotonic()-started,first,status))
-            print(json.dumps({'request':identifier,'source':source,'mode':mode,'reason':reason,'model':self.settings['model'],
+                    time.monotonic()-started,first,status,event_id))
+            print(json.dumps({'request':identifier,'event_id':event_id,'source':source,'mode':mode,'reason':reason,'model':self.settings['model'],
                 'tokens_in':usage.get('prompt_tokens',0),'tokens_out':usage.get('completion_tokens',0),
                 'latency':round(time.monotonic()-started,3),'status':status}),flush=True)
-        if not voice:yield footer(self.settings['model'],mode,reason)
+        if not voice and status!='silent':yield footer(self.settings['model'],mode,reason)

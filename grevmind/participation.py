@@ -17,9 +17,11 @@ class Participation:
         if explicit:self.muted.pop(key,None);return 'direct'
         if self.muted.get(key,0)>now or reply_to_person or other_mentions:return 'silent'
         if last.get('author')==str(author) and now-last.get('at',0)<90 and re.search(r'^\s*(what|why|how|no|yes|i meant|you|your|that|it|really|okay|right|can you|do you)\b',text,re.I):return 'direct'
-        # Optional interjections need a separately measured usefulness classifier. Fail closed meanwhile.
+        invitation=r'\b(?:anyone|anybody|someone)\b.{0,60}\b(?:know|explain|help)\b|^\s*(?:what|why|how|when|where|who|will|would|does|is|are|can|should)\b.+\?\s*$'
+        if now-self.last_interjection.get(str(server),-1000)>=90 and re.search(invitation,text,re.I|re.S):return 'consider'
         return 'silent'
     def spoke(self,server,author):self.last[str(server)]={'author':str(author),'at':self.clock()}
     def observed(self,server,author):
         last=self.last.get(str(server),{})
         if last and last.get('author')!=str(author):self.last.pop(str(server),None)
+    def considered(self,server):self.last_interjection[str(server)]=self.clock()

@@ -26,16 +26,24 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(30)
         source=self.source()
         if not source:return self.write_json(401,{'error':'Unauthorized'})
-        if self.path!='/v1/chat/completions':return self.write_json(404,{'error':'Not found'})
+        if self.path not in ('/v1/chat/completions','/v1/discord/event','/v1/discord/delivered'):return self.write_json(404,{'error':'Not found'})
         try:
             length=int(self.headers.get('Content-Length','0'))
             if not 0<length<=2_000_000:raise ValueError('Request size limit')
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict):raise ValueError('Expected request object')
+            if self.path.startswith('/v1/discord/'):
+                if not source.startswith('discord'):return self.write_json(403,{'error':'Discord adapter required'})
+                operation=self.server.core.observe if self.path.endswith('/event') else self.server.core.delivered
+                return self.write_json(200,operation(data,source))
+            if source.startswith('discord') and isinstance(data.get('event_id'),str):
+                data['messages']=self.server.core.public_turns(data['event_id'])
+                data['optional_interjection']=self.server.core.public.decision(data['event_id'])=='consider'
             if data.get('model')!='grevmind':raise ValueError('Select grevmind')
             # Validate before SSE headers; ignore caller tool declarations entirely.
             from .history import turns,override
             override(turns(data.get('messages')))
+        except PermissionError:return self.write_json(403,{'error':'Conversation scope denied'})
         except (ValueError,KeyError,TypeError):return self.write_json(400,{'error':'Invalid text conversation'})
         profile='';owner=os.environ.get('PRIMARY_USER_ID','')
         if source=='web' and owner and self.headers.get('X-OpenWebUI-User-Id')==owner:
@@ -51,7 +59,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header('Cache-Control','no-cache');self.send_header('Connection','close')
                 self.send_header('X-Accel-Buffering','no');self.end_headers()
             answer=[]
-            for text in self.server.core.respond(data['messages'],source,profile,voice=source=='discord-voice'):
+            for text in self.server.core.respond(data['messages'],source,profile,voice=source=='discord-voice',optional=source.startswith('discord') and data.get('optional_interjection') is True,event_id=data.get('event_id') if source.startswith('discord') else None):
                 if stream:
                     self.wfile.write(('data: '+json.dumps(event(text))+'\n\n').encode());self.wfile.flush()
                 else:answer.append(text)

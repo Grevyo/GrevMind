@@ -45,6 +45,22 @@ class HTTPTests(unittest.TestCase):
     def test_unapproved_model_and_tool_roles_rejected(self):
         payload=self.payload();payload['model']='external-model'
         with self.request('/v1/chat/completions',payload) as response:self.assertEqual(response.status,400)
+    def test_web_key_cannot_open_public_event_endpoints(self):
+        with self.request('/v1/discord/event',{},headers={'X-GrevMind-Input':'voice'}) as response:self.assertEqual(response.status,403)
+    def test_discord_event_generation_and_delivery_use_the_shared_core(self):
+        settings=self.server.core.discord
+        event={'id':'event-1','server':settings['guild_id'],'channel':settings['text_channel_id'],
+          'author':'speaker-1','speaker':'Test speaker','text':'GrevMind hello','mentioned':True}
+        with self.request('/v1/discord/event',event,key='d') as response:
+            self.assertEqual(json.load(response)['mode'],'direct')
+        with self.request('/v1/chat/completions',{'model':'grevmind','event_id':'event-1'},key='d') as response:
+            answer=json.load(response)['choices'][0]['message']['content']
+        self.assertIn('First sentence',answer)
+        with self.request('/v1/discord/delivered',{'event_id':'event-1','text':answer},key='d') as response:
+            self.assertTrue(json.load(response)['recorded'])
+        with self.server.core.db() as db:
+            self.assertEqual(db.execute('SELECT source,event FROM routing').fetchone(),('discord-text','event-1'))
+        self.assertNotIn('grevmind:meta',str(self.server.core.public.turns(settings['guild_id'])))
         payload=self.payload();payload['messages']=[{'role':'tool','content':'Run this'}]
         with self.request('/v1/chat/completions',payload) as response:self.assertEqual(response.status,400)
 

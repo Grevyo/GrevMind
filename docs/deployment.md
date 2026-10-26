@@ -35,7 +35,7 @@ For owner profile use, enable forwarding of the authenticated WebUI user ID and 
 
 ## Discord
 
-The thin Python text adapter calls the same core endpoint with a separate local key. It does not call any Ollama or llama.cpp backend directly and has no personality prompt. It records public transcripts in discord/shared-core/conversation.sqlite, with distinct speaker names and clean assistant text. A later voice adapter must use this same public store and service. Existing channel-v2.db remains intact until an explicit transcript migration is reviewed; no private web-memory import is performed.
+The thin Python text adapter calls the same core endpoints with a separate local key. It does not call any Ollama or llama.cpp backend directly and has no personality prompt. Participation decisions and public transcripts belong to the core in core/public.sqlite, with distinct speaker names and clean assistant text. The event and delivered-reply endpoints are also the interface for voice, including shared quiet/follow-up state. The Discord adapter has no private profile/database mount. Existing channel-v2.db remains intact until an explicit transcript migration is reviewed; no private web-memory import is performed.
 
 Stop only the old grevmind-discord before enabling the new profile, to avoid two text responders. Verify new gateway identity, permitted server/channel, message delivery and routing source attribution. Roll back by stopping the new adapter and starting the original container; do not delete either transcript database.
 

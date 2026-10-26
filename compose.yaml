@@ -96,16 +96,11 @@ services:
       CORE_URL: http://core:8000
       DISCORD_API_KEY: ${DISCORD_API_KEY:?}
       DISCORD_CONFIG: /run/discord.json
-      PUBLIC_STATE: /public
     volumes:
       - type: bind
         source: ${GREVMIND_ROOT:?}/config/discord-bot.json
         target: /run/discord.json
         read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ${GREVMIND_ROOT:?}/discord/shared-core
-        target: /public
         bind: {create_host_path: false}
     networks: [grevmind]
     depends_on: {core: {condition: service_healthy}}
