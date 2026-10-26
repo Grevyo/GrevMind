@@ -13,6 +13,12 @@ def main():
         for text,route in [("hello","fast"),("write a Python function","coding"),("compare these designs","reasoning"),("remember my preference","memory"),("/code explain this","coding"),("delete a file","fast")]:
             assert m.choose(text)==route,(text,m.choose(text))
         assert m.age_reply("How old am I?")=="You told me you were 28 on 25 October 2026."
+        for prompt in ("write me a simple calculator i can run through powershell with simple gui","Make a calculator with a GUI","Write a pwsh script","Build a Windows Forms application"):
+            assert m.choose(prompt)=="coding",prompt
+        assert "qwen2.5-coder:3b" in m.model_status("coding")
+        assert "qwen2.5:1.5b" in m.model_status("fast")
+        assert "grevmind-agent-64k:latest" in m.model_status("memory")
+        assert "no model needed" in m.model_status("memory",profile_lookup=True)
         assert m.choose("I am 28 years old")=="memory"
         assert m.age_reply("Please remember my age is 29") is None
         # A model claiming success is insufficient; verify only the same session's tool result.
@@ -83,6 +89,7 @@ def main():
             assert b"choose a local model" in first and not gate.is_set()
             gate.set();remaining=response.read();response.close()
             assert b"Fixture answer" in remaining and b"[DONE]" in remaining
+            assert b"qwen2.5:1.5b" in remaining
             tasks=json.load(request("/v1/tasks"))["tasks"]
             assert tasks[0]["status"]=="complete"
             payload["stream"]=False
