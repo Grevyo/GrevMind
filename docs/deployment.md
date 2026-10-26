@@ -47,4 +47,16 @@ python3 -m unittest discover -s tests -v
 
 These are fake-provider behavioural tests. They do not establish live quality or latency. Real model, WebUI, Discord and voice acceptance results are tracked separately in docs/rework-validation.md.
 
-Docker logs rotate at 10 MB × 3 using the local driver. The core emits routing metadata without conversation text; the same decisions are recorded in core/routing.sqlite. Docker-managed logs/images stay at the existing Docker root; application databases, runtime assets, model files and backups remain on the SSD.
+Docker logs rotate at 10 MB Ãƒâ€” 3 using the local driver. The core emits routing metadata without conversation text; the same decisions are recorded in core/routing.sqlite. Docker-managed logs/images stay at the existing Docker root; application databases, runtime assets, model files and backups remain on the SSD.
+
+## Optional speech and voice profile
+
+Speech is separate from the chat image. config/speech.json refuses startup until a measured profile is selected. Prepare the SSD-only benchmark runtime with tools/prepare_speech_runtime.py; run tools/run_speech_bench.py --stt-manifest /media/SSD-SanDisk/GrevMind/research/stt-test-input/manifest.json and separately --tts. STT models run in separate processes, use two CPU threads and report cold warmup separately from warmed utterances. The K2200 is the only visible GPU for these probes; incompatible CUDA execution falls back to CPU int8 and is reported explicitly. No host packages or running services are changed. Public speech samples are attributed in their manifest and do not represent noisy Discord audio.
+
+The optional voice Compose profile contains a CPU speech service and a Discord voice adapter. It is not enabled by the default installer. GPU STT would require a measured GPU-specific deployment configuration; the CPU profile does not pretend to expose a GPU. The speech service only loads cached models and read-only weights. Native audio processing uses RAM and a small tmpfs, never a persistent raw-audio directory.
+
+The voice image pins Node 24.22.1 and locks discord.js 14.27.0, @discordjs/voice 0.19.2, @discordjs/opus 0.10.0 and the resolved DAVE dependency. Its image build verifies native Opus and DAVE imports. It registers guild-only /join and /leave commands, never auto-joins, and only handles voice; the Python adapter still handles text. Both call the same core, event history and participation policy. On /join it checks the caller's voice channel, bot permissions, speech/core readiness and the presence of a DAVE session. Actual receive/decrypt/send testing is still mandatory.
+
+Audio is decoded per speaker with a 30-second utterance and eight simultaneous receiver limit. VAD and STT run before any model response. A new speaker interrupts queued/playback audio immediately; late synthesis results are discarded. Completed spoken sentences alone are acknowledged into public history. Logs contain routing/performance metadata, not tokens, transcripts or waveforms. The received-vad-end-to-player-start metric measures received audio frames through the Discord player state. It is not an external mouth-to-ear measurement and cannot by itself establish physical end-of-speech latency.
+
+Do not enable this profile until speech selection, the shared model and live invitation tests are ready. Keep the old services available for rollback. Model/source tests are distinct from Discord-call acceptance.

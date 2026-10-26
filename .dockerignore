@@ -9,6 +9,7 @@ logs
 backups
 discord
 **/__pycache__
+**/node_modules
 config/*private*
 config/discord-bot.json
 config/web-profile.md

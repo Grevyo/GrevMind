@@ -107,6 +107,83 @@ services:
     logging:
       driver: local
       options: {max-size: 10m, max-file: "3"}
+  speech:
+    container_name: grevmind-speech
+    profiles: [voice]
+    image: grevmind-speech:measured
+    build: {context: ., dockerfile: speech/Dockerfile}
+    restart: unless-stopped
+    user: "999:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 96
+    mem_limit: 6g
+    cpus: 2
+    environment:
+      DISCORD_API_KEY: ${DISCORD_API_KEY:?}
+      SPEECH_CONFIG: /config/speech.json
+      SPEECH_MODELS: /models
+      HF_HUB_OFFLINE: "1"
+      HF_HOME: /models/huggingface
+      XDG_CACHE_HOME: /tmp/cache
+    tmpfs: ["/tmp:size=128m,mode=1777"]
+    volumes:
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/code/rework/config/speech.json
+        target: /config/speech.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/models/speech
+        target: /models
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [grevmind]
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  voice:
+    container_name: grevmind-discord-voice
+    profiles: [voice]
+    image: grevmind-voice:shared-core
+    build: {context: ., dockerfile: voice/Dockerfile}
+    restart: unless-stopped
+    user: "999:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 96
+    mem_limit: 512m
+    cpus: 1
+    environment:
+      CORE_URL: http://core:8000
+      SPEECH_URL: http://speech:8001
+      DISCORD_API_KEY: ${DISCORD_API_KEY:?}
+      DISCORD_CONFIG: /run/discord.json
+    volumes:
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/config/discord-bot.json
+        target: /run/discord.json
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [grevmind]
+    depends_on:
+      core: {condition: service_healthy}
+      speech: {condition: service_healthy}
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 networks:
   grevmind:
     external: true
