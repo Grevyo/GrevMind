@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Temporary CPU-only model comparison. Never changes the live Discord configuration."""
-import json,os,pathlib,shutil,socket,subprocess,time,urllib.request
+import argparse,json,os,pathlib,shutil,socket,subprocess,time,urllib.request
 B=pathlib.Path('/media/SSD-SanDisk/GrevMind');URL='http://127.0.0.1:18883';MODEL='dolphin3:8b'
 def run(*args,**kw):return subprocess.run(args,check=True,timeout=kw.pop('timeout',180),**kw)
 def call(path,data=None,timeout=60):
     req=urllib.request.Request(URL+path,data=json.dumps(data).encode() if data is not None else None,headers={'Content-Type':'application/json'})
     return urllib.request.urlopen(req,timeout=timeout)
 def main():
+    parser=argparse.ArgumentParser();parser.add_argument('--minimal-control',action='store_true');args=parser.parse_args()
+    policy='discord_chat_control.py' if args.minimal_control else 'discord_chat_candidate.py'
+    suffix='-minimal' if args.minimal_control else ''
     if os.geteuid()!=0:raise SystemExit('Run with sudo python3')
     if not os.path.ismount('/media/SSD-SanDisk'):raise SystemExit('SSD missing')
     if shutil.disk_usage(B).free<12*1024**3:raise SystemExit('Need at least 12 GiB free for this isolated test')
@@ -35,24 +38,27 @@ def main():
             except OSError:time.sleep(1)
         else:raise RuntimeError('Lab did not become ready')
         print('Comparing the same group-chat persona on the currently resident GPU baseline first. No Discord messages are sent.',flush=True)
-        baseline=subprocess.run(['python3',str(B/'code/tools/replay-discord-dialogue.py'),'--url','http://127.0.0.1:11434','--model','qwen2.5:3b-instruct','--resident-gpu','--output',str(B/'logs/conversation-lab-qwen3b.json')],timeout=1200,user=999,group=1000,extra_groups=[1000])
+        baseline=subprocess.run(['python3',str(B/'code/tools/replay-discord-dialogue.py'),'--url','http://127.0.0.1:11434','--model','qwen2.5:3b-instruct','--resident-gpu','--policy',policy,'--output',str(B/('logs/conversation-lab-qwen3b'+suffix+'.json'))],timeout=1200,user=999,group=1000,extra_groups=[1000])
         if baseline.returncode:print('Resident baseline could not be completed; candidate will still be evaluated independently.',flush=True)
-        print('Downloading roughly 4.9 GB into chat-lab/models. Live bot and existing GPU workload are unchanged.',flush=True)
+        with call('/api/tags') as r:cached=any(m.get('name')==MODEL for m in json.load(r)['models'])
+        print('Using cached candidate; no model download needed.' if cached else 'Downloading roughly 4.9 GB into chat-lab/models. Live bot and existing GPU workload are unchanged.',flush=True)
         progress={}
-        with call('/api/pull',{'model':MODEL,'stream':True},timeout=1800) as r:
-            for line in r:
-                d=json.loads(line)
-                if d.get('error'):raise RuntimeError('Model download failed')
-                if d.get('total'):
-                    key=d.get('digest','model');step=int(d.get('completed',0)/d['total']*4)
-                    if progress.get(key)!=step:print('Download layer: '+str(min(step*25,100))+'%',flush=True);progress[key]=step
+        if not cached:
+            with call('/api/pull',{'model':MODEL,'stream':True},timeout=1800) as r:
+                for line in r:
+                    d=json.loads(line)
+                    if d.get('error'):raise RuntimeError('Model download failed')
+                    if d.get('total'):
+                        key=d.get('digest','model');step=int(d.get('completed',0)/d['total']*4)
+                        if progress.get(key)!=step:print('Download layer: '+str(min(step*25,100))+'%',flush=True);progress[key]=step
         print('Replaying the actual sequence of user messages against Dolphin 8B on CPU. No Discord messages will be sent.',flush=True)
-        run('python3',str(B/'code/tools/replay-discord-dialogue.py'),'--url',URL,'--model',MODEL,'--output',str(B/'logs/conversation-lab-dolphin8b.json'),timeout=2400,user=999,group=1000,extra_groups=[1000])
+        report=B/('logs/conversation-lab-dolphin8b'+suffix+'.json')
+        run('python3',str(B/'code/tools/replay-discord-dialogue.py'),'--url',URL,'--model',MODEL,'--policy',policy,'--output',str(report),timeout=2400,user=999,group=1000,extra_groups=[1000])
         with call('/api/ps') as r:loaded=json.load(r)['models']
         if not loaded or any(m.get('size_vram',0)>0 for m in loaded):raise RuntimeError('Expected CPU-only candidate inference')
         manifest=B/'logs/conversation-lab-manifest.json'
         manifest.write_text(json.dumps({'model':MODEL,'models':[{'name':m.get('name'),'digest':m.get('digest'),'size':m.get('size'),'size_vram':m.get('size_vram')} for m in loaded],'cpu_limit':3,'memory_limit':'8g','discord_deployment_changed':False},indent=2));os.chown(manifest,999,1000);os.chmod(manifest,0o600)
-        print('Report saved privately in logs/conversation-lab-dolphin8b.json. Review quality and timings before any deployment decision.',flush=True)
+        print('Report saved privately: '+str(report)+'. Review quality and timings before any deployment decision.',flush=True)
     finally:
         run(*prefix,'stop')
         print('Stopped the isolated lab. Downloaded candidate files are retained on the SSD. Live Discord configuration was not changed.',flush=True)
