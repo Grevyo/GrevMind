@@ -28,6 +28,7 @@ for model,ctx in [('qwen2.5:1.5b',4096),('qwen2.5-coder:3b',8192)]:
  call('/api/chat',{'model':model,'messages':[{'role':'user','content':'Say ready.'}],'stream':False,'options':{'num_ctx':ctx,'num_predict':8},'keep_alive':'30m'})
 loaded=call('/api/ps').get('models',[])
 selected=[m for m in loaded if m.get('name') in ('qwen2.5:1.5b','qwen2.5-coder:3b')]
+print(json.dumps({'model_residency':[{'name':m.get('name'),'vram_bytes':m.get('size_vram'),'total_bytes':m.get('size')} for m in loaded]}),flush=True)
 assert len(selected)==2 and all(m.get('size_vram',0)>0 for m in selected),'Both models did not remain loaded on GPU'
 print(json.dumps({'both_models_loaded_on_gpu':True,'combined_vram_bytes':sum(m['size_vram'] for m in selected)}))
 """
@@ -37,6 +38,7 @@ try:
  run("docker","exec","grevmind-web","python","-c",probe,timeout=420)
 except BaseException:
  p.write_text(old);run(*dc,"up","-d","--no-deps","--pull","never","ollama")
+ print("Two-model test failed. Restored the previous model-service configuration. Other GPU workloads were not changed.",flush=True)
  raise
 # Force this model's streaming UI settings without changing other models.
 with sqlite3.connect(B/"memory/webui.db") as c:
