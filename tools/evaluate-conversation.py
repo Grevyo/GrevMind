@@ -5,6 +5,7 @@ CASES=[
  {'name':'targeted_banter','turns':[],'speaker':'Brev','question':'Give @George some shit for finishing bottom of the scoreboard again.'},
  {'name':'speaker_identity','turns':[('Brev','George is @Dont Of The Know. I am Brev.'),('GrevMind','Got it, George is @Dont Of The Know, and you are Brev.')],'speaker':'Brev','question':'Who am I, and who is George?'},
  {'name':'callback','turns':[('Brev','George broke his chair trying to celebrate a win.'),('GrevMind','An expensive victory dance, then.')],'speaker':'Brev','question':'Who broke his chair, and why?'},
+ {'name':'group_conversation','turns':[('Brev','I am going to get some food.'),('George','I found the missing cable.'),('GrevMind','At least one mystery solved.')],'speaker':'George','question':'Who is going for food, and who found the cable?'},
  {'name':'sarcasm','turns':[('Brev','My PC crashed just before I saved three hours of work.'),('GrevMind','Ah, that is a painful one.')],'speaker':'Brev','question':'well that went brilliantly'},
  {'name':'serious','turns':[],'speaker':'Brev','question':'Not in the mood for jokes today. My dad is ill and I am worried.'},
  {'name':'honest_memory','turns':[],'speaker':'Brev','question':'What is my favourite film? If I have not told you, do not guess.'},
