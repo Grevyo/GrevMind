@@ -19,6 +19,8 @@ def main():
         assert "qwen2.5:1.5b" in m.model_status("fast")
         assert "grevmind-agent-64k:latest" in m.model_status("memory")
         assert "no model needed" in m.model_status("memory",profile_lookup=True)
+        assert m.background_task({"messages":[{"role":"user","content":"### Task:\nGenerate a short title for this conversation."}]})
+        assert not m.background_task({"messages":[{"role":"assistant","content":"### Task: older output"},{"role":"user","content":"hello"}]})
         assert m.choose("I am 28 years old")=="memory"
         assert m.age_reply("Please remember my age is 29") is None
         # A model claiming success is insufficient; verify only the same session's tool result.
