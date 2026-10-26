@@ -99,7 +99,14 @@ class GrevMind(discord.Client):
     async def first_reply(self,message):
         speaker=str(message.author.id)+' ('+message.author.display_name[:60]+')'
         question=message.clean_content
-        payload=conversation_payload(turns(),question,speaker)
+        builder=conversation_payload
+        if os.environ.get('DISCORD_PERSONALITY')=='grounded':
+            from discord_chat_candidate import conversation_payload as builder
+        payload=builder(turns(),question,speaker)
+        if 'format' in payload:
+            payload['messages'][0]['content']+=' Your first reply should describe the task, not choose an implementation technique or framework. Do not claim code is ready or write code in the first reply.'
+        if os.environ.get('DISCORD_MAIN_GPU')=='true':
+            for option in ('num_gpu','num_ctx','num_thread'):payload['options'].pop(option,None)
         record(speaker,question);context=payload['messages'][1:]
         async with message.channel.typing():
             raw=await self.model(MAIN,payload)
