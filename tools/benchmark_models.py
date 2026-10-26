@@ -41,15 +41,19 @@ def fetch(candidate):
  marker.write_text(json.dumps({'sha256':digest,'bytes':size,**candidate},indent=2))
  return target
 
+def server_command(candidate,model,port,threads=6):
+ runtime=json.loads((ROOT/'runtime/b11905/manifest.json').read_text())
+ return [runtime['server'],'--model',str(model),'--alias',candidate['id'],'--host','127.0.0.1','--port',str(port),
+  '--ctx-size','8192','--parallel','1','--threads',str(threads),'--threads-batch',str(threads),'--poll','0',
+  '--n-gpu-layers','99','--cpu-moe','--split-mode','none','--cache-type-k','q8_0','--cache-type-v','f16',
+  '--flash-attn','off','--cache-prompt','--jinja','--metrics']
+
 def benchmark(candidate,model,config,threads):
  runtime=json.loads((ROOT/'runtime/b11905/manifest.json').read_text())
  with socket.socket() as probe:probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
  url='http://127.0.0.1:'+str(port)
  logfile=ROOT/'logs'/('moe-'+candidate['id']+'.log');logfile.parent.mkdir(exist_ok=True)
- command=[runtime['server'],'--model',str(model),'--alias',candidate['id'],'--host','127.0.0.1','--port',str(port),
-  '--ctx-size','8192','--parallel','1','--threads',str(threads),'--threads-batch',str(threads),'--poll','0',
-  '--n-gpu-layers','99','--cpu-moe','--split-mode','none','--cache-type-k','q8_0','--cache-type-v','f16',
-  '--flash-attn','off','--cache-prompt','--jinja','--metrics']
+ command=server_command(candidate,model,port,threads)
  env=dict(os.environ,LD_LIBRARY_PATH=runtime['library_path'],CUDA_VISIBLE_DEVICES=GPU)
  report={'candidate':candidate,'command':command,'gpu_uuid':GPU,'threads':threads,'turns':[]}
  with logfile.open('w') as log:
