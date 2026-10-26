@@ -79,7 +79,7 @@ def backup(base):
                         p = base / rel
                         if p.exists():
                             archive.add(p, arcname=rel)
-                    for rel in ("code/.env", "code/compose.yaml", "code/router.compose.json", "code/agent.compose.json", "code/voice.compose.yaml", "code/voice-api.compose.json"):
+                    for rel in ("code/.env", "code/compose.yaml", "code/router.compose.json", "code/agent.compose.json", "code/voice.compose.yaml", "code/voice-api.compose.json", "code/main-cpu.compose.json"):
                         if (base / rel).is_file():
                             archive.add(base / rel, arcname=rel)
                 # Reopen and restore the SQL snapshot in temporary storage before publishing.
