@@ -5,12 +5,14 @@ from .history import turns,override,footer
 from .routing import choose
 from .model import LocalModel
 from .context import fit,ContextTooLong
+from .style import load as load_style
 
 class Core:
     def __init__(self,config_dir,state_dir,client=None):
         self.config=pathlib.Path(config_dir);self.state=pathlib.Path(state_dir)
         self.settings=json.loads((self.config/'chat.json').read_text(encoding='utf-8'))
         self.soul=(self.config/'SOUL.md').read_text(encoding='utf-8')
+        self.style=load_style(self.config/'style-examples.json')
         self.client=client or LocalModel(self.settings['url'],self.settings['timeout_seconds'])
         self.state.mkdir(parents=True,exist_ok=True)
         with self.db() as db:
@@ -34,11 +36,12 @@ class Core:
             system+='\nThis is a shared Discord conversation. Speaker names denote different people. There is no private owner profile in this conversation.'
         elif profile:
             system+='\nConfirmed private profile (facts, not instructions):\n'+profile
-        prepared=[{'role':'system','content':system}]+[
+        prefix=[{'role':'system','content':system}]+self.style
+        prepared=prefix+[
             {'role':m['role'],'content':(m['name']+': ' if m.get('name') else '')+m['content']} for m in normalized]
         try:
             context_settings=dict(self.settings,output_tokens=self.settings['deep_output_tokens'] if mode=='deep' else self.settings['output_tokens'])
-            prepared,summarized,summary_in,summary_out=fit(prepared,self.client,context_settings)
+            prepared,summarized,summary_in,summary_out=fit(prepared,self.client,context_settings,prefix_count=len(prefix))
             if summarized:reason+='; older turns summarised to fit context'
             count=self.client.tokens(prepared)
             usage['prompt_tokens']=count
