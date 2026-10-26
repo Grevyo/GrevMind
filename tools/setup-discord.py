@@ -29,10 +29,10 @@ def main():
     references=metadata.get('RepoDigests',[])
     if not references:raise SystemExit('Expected immutable installed web image reference; no deployment changed')
     build=B/'code/discord-build';build.mkdir(mode=0o700,exist_ok=True)
-    for name in ('discord_bot.py','discord_chat_policy.py','conversation-personality.md','test_discord.py','probe_discord.py'):
+    for name in ('discord_bot.py','discord_chat_policy.py','discord_participation.py','conversation-personality.md','test_discord.py','probe_discord.py'):
         shutil.copyfile(B/'code/tools'/name,build/name)
         os.chmod(build/name,0o444)
-    (build/'Dockerfile').write_text('ARG BASE_IMAGE=ghcr.io/open-webui/open-webui:v0.12.4\nFROM ${BASE_IMAGE}\nUSER root\nRUN python -m pip install --no-cache-dir --target /opt/grevmind-discord "discord.py==2.7.1" && PYTHONPATH=/opt/grevmind-discord python -m pip freeze --path /opt/grevmind-discord > /opt/grevmind-discord.lock\nENV PYTHONPATH=/opt/grevmind-discord PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1\nCOPY discord_bot.py discord_chat_policy.py conversation-personality.md test_discord.py probe_discord.py /app/\nUSER 999:1000\nENTRYPOINT ["python","-B","/app/discord_bot.py"]\n')
+    (build/'Dockerfile').write_text('ARG BASE_IMAGE=ghcr.io/open-webui/open-webui:v0.12.4\nFROM ${BASE_IMAGE}\nUSER root\nRUN python -m pip install --no-cache-dir --target /opt/grevmind-discord "discord.py==2.7.1" && PYTHONPATH=/opt/grevmind-discord python -m pip freeze --path /opt/grevmind-discord > /opt/grevmind-discord.lock\nENV PYTHONPATH=/opt/grevmind-discord PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1\nCOPY discord_bot.py discord_chat_policy.py discord_participation.py conversation-personality.md test_discord.py probe_discord.py /app/\nUSER 999:1000\nENTRYPOINT ["python","-B","/app/discord_bot.py"]\n')
     print('Building isolated Discord runtime; no existing service is restarted.',flush=True)
     run('docker','build','--pull=false','--build-arg','BASE_IMAGE='+references[0],'-t','grevmind-discord:local',str(build),timeout=900)
     image=json.loads(subprocess.check_output(['docker','image','inspect','grevmind-discord:local']))[0]['Id']
