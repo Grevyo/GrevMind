@@ -63,6 +63,15 @@ def main():
             payload={"model":"GrevMind-Auto","messages":[{"role":"user","content":"hello"}],"stream":True}
             bad=dict(payload,tools=[{"name":"shell"}]);assert request("/v1/chat/completions",bad).code==400
             bad=dict(payload,model="unapproved-cloud");assert request("/v1/chat/completions",bad).code==400
+            assert m.normalize_messages([{"role":"user","content":[{"type":"text","text":"hello"},{"type":"text","text":"again"}]},{"role":"assistant","content":None}])==[{"role":"user","content":"hello\nagain"}]
+            structured={"model":"GrevMind-Auto","messages":[{"role":"user","content":[{"type":"text","text":"hello"}]},{"role":"assistant","content":None}],"tools":[],"tool_choice":"auto","stream":False}
+            gate.set()
+            assert json.load(request("/v1/chat/completions",structured))["choices"][0]["message"]["content"]=="Fixture answer"
+            structured["tool_choice"]="none"
+            assert request("/v1/chat/completions",structured).code==200
+            image=dict(payload,messages=[{"role":"user","content":[{"type":"image_url","image_url":{"url":"fixture"}}]}])
+            assert request("/v1/chat/completions",image).code==400
+            gate.clear()
             response=request("/v1/chat/completions",payload)
             first=response.readline()
             assert b"choose a local model" in first and not gate.is_set()
