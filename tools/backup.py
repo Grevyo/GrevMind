@@ -57,6 +57,17 @@ def backup(base):
                         agent_files.append((source_file, "agent/" + str(source_file.relative_to(agent))))
                 manifest["hermes_included"] = bool(agent_files)
                 manifest["agent_scope"] = "Individually consistent SQL snapshots, curated memory and identity; not one atomic cross-service snapshot"
+            task_db = base / "router/tasks.db"
+            if task_db.is_file():
+                task_snapshot = tmp / "router-tasks.db"
+                with sqlite3.connect(task_db.as_uri()+"?mode=ro", uri=True, timeout=30) as src:
+                    with sqlite3.connect(task_snapshot) as dst:
+                        src.backup(dst, pages=256, sleep=0.05)
+                with sqlite3.connect(task_snapshot) as check:
+                    if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                        raise RuntimeError("Task database backup failed")
+                agent_files.append((task_snapshot, "router/tasks.db"))
+                manifest["router_tasks_included"] = True
             (tmp / "manifest.json").write_text(json.dumps(manifest, indent=2))
             try:
                 with tarfile.open(partial, "w:gz") as archive:
@@ -68,7 +79,7 @@ def backup(base):
                         p = base / rel
                         if p.exists():
                             archive.add(p, arcname=rel)
-                    for rel in ("code/.env", "code/compose.yaml"):
+                    for rel in ("code/.env", "code/compose.yaml", "code/router.compose.json", "code/agent.compose.json", "code/voice.compose.yaml", "code/voice-api.compose.json"):
                         if (base / rel).is_file():
                             archive.add(base / rel, arcname=rel)
                 # Reopen and restore the SQL snapshot in temporary storage before publishing.
