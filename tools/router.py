@@ -163,7 +163,12 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<n<=512000:raise ValueError()
             data=json.loads(self.rfile.read(n))
             if data.get("model")!=MODEL:raise ValueError()
-            if data.get("tools") or data.get("tool_choice") not in (None,"auto","none"):raise ValueError("Frontend tool execution is not enabled")
+            # Open WebUI advertises built-in tools even for ordinary chat.
+            # This backend owns its tool surface: never forward caller-supplied definitions.
+            data.pop("tools",None)
+            data.pop("tool_choice",None)
+            data.pop("functions",None)
+            data.pop("function_call",None)
             raw_messages=data.get("messages",[])
             messages=normalize_messages(raw_messages)
             data["messages"]=messages
