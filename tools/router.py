@@ -11,6 +11,26 @@ OWNER=os.environ.get("PRIMARY_USER_ID","")
 FAST="qwen2.5:1.5b";CODER="qwen2.5-coder:3b";REASON="grevmind-agent-64k:latest"
 LOCK=threading.Lock()
 MODEL="GrevMind-Auto"
+def normalize_messages(messages):
+    if not isinstance(messages,list) or not 1<=len(messages)<=80:raise ValueError("Invalid conversation")
+    normalized=[]
+    for message in messages:
+        if not isinstance(message,dict):raise ValueError("Invalid message")
+        role=message.get("role")
+        if role not in ("system","developer","user","assistant"):raise ValueError("Unsupported message role")
+        content=message.get("content")
+        if content is None and role=="assistant":
+            continue
+        if isinstance(content,list):
+            parts=[]
+            for part in content:
+                if not isinstance(part,dict) or part.get("type") not in ("text","input_text") or not isinstance(part.get("text"),str):
+                    raise ValueError("This route currently accepts text messages only")
+                parts.append(part["text"])
+            content="\n".join(parts)
+        if not isinstance(content,str):raise ValueError("Invalid text message")
+        normalized.append({"role":"system" if role=="developer" else role,"content":content})
+    return normalized
 def memory_write_requested(text):
     return bool(re.search(r"\b(?:remember (?!my age\?|what)|save (?:my|this|that)|forget (?:my|this|that)|i prefer|my age is)\b|\b(?:i am|i'm)\s+\d{1,3}\s+years? old\b",text,re.I)) and not text.strip().endswith("?")
 def profile():
@@ -143,15 +163,22 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<n<=512000:raise ValueError()
             data=json.loads(self.rfile.read(n))
             if data.get("model")!=MODEL:raise ValueError()
-            if data.get("tools") or data.get("tool_choice"):raise ValueError()
-            messages=data.get("messages",[])
-            if not isinstance(messages,list) or not 1<=len(messages)<=80:raise ValueError()
-            for m in messages:
-                if m.get("role") not in ("system","user","assistant") or not isinstance(m.get("content"),str):raise ValueError()
+            if data.get("tools") or data.get("tool_choice") not in (None,"auto","none"):raise ValueError("Frontend tool execution is not enabled")
+            raw_messages=data.get("messages",[])
+            messages=normalize_messages(raw_messages)
+            data["messages"]=messages
             question=next(m["content"] for m in reversed(messages) if m["role"]=="user")
             if not question.strip():raise ValueError()
-        except (ValueError,TypeError,KeyError,StopIteration):
-            return self.reply(400,{"error":"Invalid request or unsupported tool call"})
+        except (ValueError,TypeError,KeyError,StopIteration) as error:
+            try:
+                STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
+                shape={"model_matches":data.get("model")==MODEL,"tool_count":len(data.get("tools") or []),
+                    "tool_choice_type":type(data.get("tool_choice")).__name__,
+                    "messages":[{"role":m.get("role"),"content_type":type(m.get("content")).__name__} for m in data.get("messages",[]) if isinstance(m,dict)],
+                    "failure":str(error)[:120]}
+                (STATE/"last-request-shape.json").write_text(json.dumps(shape))
+            except Exception:pass
+            return self.reply(400,{"error":str(error) if str(error) else "Invalid chat request"})
         task=uuid.uuid4().hex;created=int(time.time());stream=bool(data.get("stream"));started=False;result=[]
         data["_grevmind_session"]="router-"+task
         data.pop("_memory_write_unverified",None)
