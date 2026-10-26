@@ -21,6 +21,7 @@ def main():
         with sqlite3.connect(root/"agent/state.db") as c:
             c.execute("create table messages (session_id text,role text,tool_name text,content text)")
             c.execute("insert into messages values (?,?,?,?)",("other-session","tool","memory",json.dumps({"success":True})))
+            c.execute("insert into messages values (?,?,?,?)",("this-session","tool","memory",json.dumps({"success":True,"staged":True,"pending_id":"approval-pending"})))
         class FakeResponse:
             def __enter__(self):return self
             def __exit__(self,*args):pass
