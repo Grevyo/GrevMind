@@ -93,7 +93,8 @@ def generate(data,route,emit):
                 path=ROOT/"agent/state.db"
                 with sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=5) as c:
                     for (content,) in c.execute("select content from messages where session_id=? and role='tool' and tool_name='memory'",(session,)):
-                        if json.loads(content).get("success"):verified=True
+                        outcome=json.loads(content)
+                        if outcome.get("success") is True and not outcome.get("staged") and not outcome.get("pending_id"):verified=True
             except (OSError,ValueError,sqlite3.Error):pass
             if not verified:data["_memory_write_unverified"]=True
             emit("Saved to your persistent memory." if verified else "I couldn’t verify a successful memory update, so I won’t claim that it was saved. Please retry the memory request.")
