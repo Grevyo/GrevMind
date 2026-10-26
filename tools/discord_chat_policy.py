@@ -44,7 +44,10 @@ def conversation_payload(turns,question,speaker):
     payload={'model':MAIN_MODEL,'stream':False,'think':False,
         'messages':[{'role':'system','content':system}]+examples+messages,
         'options':{'num_gpu':0,'num_thread':2,'num_ctx':4096,'num_predict':100 if plain else 180,'temperature':0.65},'keep_alive':'30m'}
-    if not plain:payload['format']={'type':'object','properties':{'reply':{'type':'string'},'route':{'type':'string','enum':routes}},'required':['reply','route'],'additionalProperties':False}
+    if not plain:
+        selected=['coding'] if 'coding' in routes else routes
+        payload['format']={'type':'object','properties':{'reply':{'type':'string'},'route':{'type':'string','enum':selected}},'required':['reply','route'],'additionalProperties':False}
+        if selected==['coding']:payload['messages'][0]['content']+=' This is an explicit code-writing or debugging task: select coding and give a short first reply before the coding specialist handles it.'
     return payload
 def checked_route(question,route):
     # Model text never expands the routes allowed by the application.
