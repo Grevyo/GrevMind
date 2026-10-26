@@ -11,6 +11,8 @@ OWNER=os.environ.get("PRIMARY_USER_ID","")
 FAST="qwen2.5:1.5b";CODER="qwen2.5-coder:3b";REASON="grevmind-agent-64k:latest"
 LOCK=threading.Lock()
 MODEL="GrevMind-Auto"
+def memory_write_requested(text):
+    return bool(re.search(r"\b(?:remember (?!my age\?|what)|save (?:my|this|that)|forget (?:my|this|that)|i prefer|my age is)\b|\b(?:i am|i'm)\s+\d{1,3}\s+years? old\b",text,re.I)) and not text.strip().endswith("?")
 def profile():
     p=ROOT/"agent/memories/USER.md"
     return p.read_text()[:5000] if p.exists() else ""
@@ -18,7 +20,7 @@ def choose(text):
     # User intent can select a model, never grant an execution capability.
     override=re.match(r"^/(fast|code|reason|memory)\b\s*",text,re.I)
     if override:return {"fast":"fast","code":"coding","reason":"reasoning","memory":"memory"}[override[1].lower()]
-    if re.search(r"\b(remember|forget|my age|how old|birthday|saved profile|what.*know about me)\b",text,re.I):return "memory"
+    if memory_write_requested(text) or re.search(r"\b(remember|forget|my age|how old|birthday|saved profile|what.*know about me)\b",text,re.I):return "memory"
     if re.search(r"\b(debug|refactor|traceback|python|javascript|typescript|sql|dockerfile|write.*code|fix.*bug|unit test|function|regex|git diff)\b|[\x60]{3}",text,re.I):return "coding"
     if re.search(r"\b(compare|analyse|analyze|design|architecture|reason through|plan|trade.?offs|explain why)\b",text,re.I) or len(text)>1200:return "reasoning"
     if len(text)<180:return "fast"
@@ -37,6 +39,7 @@ def classify(text):
         return route if route in ("fast","coding","reasoning") else "reasoning"
     except (OSError,ValueError,KeyError):return "reasoning"
 def age_reply(text):
+    if memory_write_requested(text):return None
     if not re.search(r"\b(how old|my age|what age)\b",text,re.I):return None
     p=profile()
     m=re.search(r"age of (\d{1,3}) years on (\d{4}-\d{2}-\d{2})",p,re.I)
@@ -63,8 +66,15 @@ def generate(data,route,emit):
     if route=="memory":
         keyfile=ROOT/"config/agent-api.env"
         key=keyfile.read_text().strip().split("=",1)[1]
-        payload={"model":"GrevMind-Agent","messages":data["messages"],"stream":True}
-        with json_request(HERMES+"/v1/chat/completions",payload,headers={"Authorization":"Bearer "+key}) as response:
+        question=next(m["content"] for m in reversed(data["messages"]) if m["role"]=="user")
+        write=memory_write_requested(question)
+        session=data.get("_grevmind_session","router-"+uuid.uuid4().hex)
+        messages=list(data["messages"])
+        if write:
+            messages=[{"role":"system","content":"This is an explicit profile update. Use the memory tool to save the lasting fact or preference before replying. Use add for a new entry and replace only for an exact existing entry. Date an age statement with today's date "+datetime.date.today().isoformat()+". Do not infer a birth date. Never claim it is saved unless the tool succeeded."}]+messages
+        payload={"model":"GrevMind-Agent","messages":messages,"stream":True}
+        buffered=[]
+        with json_request(HERMES+"/v1/chat/completions",payload,headers={"Authorization":"Bearer "+key,"X-Hermes-Session-Id":session}) as response:
             for raw in response:
                 if not raw.startswith(b"data: "):continue
                 value=raw[6:].strip()
@@ -74,7 +84,19 @@ def generate(data,route,emit):
                 choices=event.get("choices",[])
                 if choices:
                     text=choices[0].get("delta",{}).get("content","")
-                    if text:emit(text)
+                    if text:
+                        if write:buffered.append(text)
+                        else:emit(text)
+        if write:
+            verified=False
+            try:
+                path=ROOT/"agent/state.db"
+                with sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=5) as c:
+                    for (content,) in c.execute("select content from messages where session_id=? and role='tool' and tool_name='memory'",(session,)):
+                        if json.loads(content).get("success"):verified=True
+            except (OSError,ValueError,sqlite3.Error):pass
+            if not verified:data["_memory_write_unverified"]=True
+            emit("Saved to your persistent memory." if verified else "I couldn’t verify a successful memory update, so I won’t claim that it was saved. Please retry the memory request.")
         return
     model={"fast":FAST,"coding":CODER,"reasoning":REASON}[route]
     payload={"model":model,"messages":messages_for(data,route),"stream":True,"think":False,
@@ -130,6 +152,8 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,KeyError,StopIteration):
             return self.reply(400,{"error":"Invalid request or unsupported tool call"})
         task=uuid.uuid4().hex;created=int(time.time());stream=bool(data.get("stream"));started=False;result=[]
+        data["_grevmind_session"]="router-"+task
+        data.pop("_memory_write_unverified",None)
         with db() as c:c.execute("insert into task values (?,?,?,?,?,?,?,?)",(task,OWNER,question[:64000],None,"queued",time.time(),time.time(),None))
         def emit(text):
             result.append(text)
@@ -156,7 +180,8 @@ class Handler(BaseHTTPRequestHandler):
                     if stream:emit({"fast":"Using the conversation model.\n\n","coding":"Using the coding specialist to prepare a proposal.\n\n","reasoning":"Using the reasoning model.\n\n","memory":"Checking your persistent memory.\n\n"}[route])
                     before=len(result);generate(data,route,emit)
                     if len(result)==before:raise RuntimeError("Backend returned no answer")
-                update_task(task,"complete",route)
+                update_task(task,"needs_attention" if data.get("_memory_write_unverified") else "complete",route,
+                    "Memory update was not verified" if data.get("_memory_write_unverified") else None)
             finally:LOCK.release()
             if stream:
                 final={"id":"chatcmpl-"+task,"object":"chat.completion.chunk","created":created,"model":MODEL,"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
