@@ -81,3 +81,5 @@ except BaseException:
  print("Router configuration restored after failed verification.",flush=True)
  raise
 print("CPU main-model-first flow enabled. Existing app-store Ollama was not stopped or unloaded.")
+
+
