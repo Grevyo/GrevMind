@@ -46,16 +46,8 @@ def main():
         baseline=subprocess.run(['python3',str(B/'code/tools/replay-discord-dialogue.py'),'--url','http://127.0.0.1:11434','--model','qwen2.5:3b-instruct','--resident-gpu','--policy',policy,'--output',str(B/('logs/conversation-lab-qwen3b'+suffix+'.json'))],timeout=1200,user=999,group=1000,extra_groups=[1000])
         if baseline.returncode:print('Resident baseline could not be completed; candidate will still be evaluated independently.',flush=True)
         with call('/api/tags') as r:cached=any(m.get('name')==MODEL for m in json.load(r)['models'])
-        print('Using cached candidate; no model download needed.' if cached else 'Downloading roughly 4.9 GB into chat-lab/models. Live bot and existing GPU workload are unchanged.',flush=True)
-        progress={}
-        if not cached:
-            with call('/api/pull',{'model':MODEL,'stream':True},timeout=1800) as r:
-                for line in r:
-                    d=json.loads(line)
-                    if d.get('error'):raise RuntimeError('Model download failed')
-                    if d.get('total'):
-                        key=d.get('digest','model');step=int(d.get('completed',0)/d['total']*4)
-                        if progress.get(key)!=step:print('Download layer: '+str(min(step*25,100))+'%',flush=True);progress[key]=step
+        if not cached:raise SystemExit('Candidate is not registered in this model store. Downloads are disabled; locate existing files first.')
+        print('Using cached candidate. Model downloads are disabled.',flush=True)
         print('Replaying the actual sequence of user messages against Dolphin 8B on CPU. No Discord messages will be sent.',flush=True)
         report=B/('logs/conversation-lab-dolphin8b'+suffix+'.json')
         run('python3',str(B/'code/tools/replay-discord-dialogue.py'),'--url',URL,'--model',MODEL,'--policy',policy,'--output',str(report),timeout=2400,user=999,group=1000,extra_groups=[1000])
