@@ -92,8 +92,10 @@ def main_reply(data,hint):
     return reply,route
 
 def background_task(data):
-    text="\n".join(m["content"] for m in data["messages"] if m["role"]=="system")
-    return bool(re.search(r"###\s*Task:|generate.{0,60}(?:chat title|follow.up questions|tags)",text,re.I|re.S))
+    system="\n".join(m["content"] for m in data["messages"] if m["role"]=="system")
+    latest=next((m["content"] for m in reversed(data["messages"]) if m["role"]=="user"),"")
+    text=system+"\n"+latest
+    return bool(re.search(r"(?m)^###\s*Task:|generate.{0,60}(?:chat title|follow.up questions|tags)",text,re.I|re.S))
 def age_reply(text):
     if memory_write_requested(text):return None
     if not re.search(r"\b(how old|my age|what age)\b",text,re.I):return None
