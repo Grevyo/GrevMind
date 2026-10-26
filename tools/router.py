@@ -297,3 +297,5 @@ def main():
     with db() as c:c.execute("update task set status='interrupted',error='Router restarted before completion',updated=? where status in ('queued','responding','running')",(time.time(),))
     ThreadingHTTPServer(("0.0.0.0",8000),Handler).serve_forever()
 if __name__=="__main__":main()
+
+
