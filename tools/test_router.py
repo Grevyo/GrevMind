@@ -44,6 +44,7 @@ def main():
         m.json_request=original_request
         gate=threading.Event()
         def fake(data,route,emit):
+            assert not any(key in data for key in ("tools","tool_choice","functions","function_call"))
             gate.wait(5);emit("Fixture answer")
         m.generate=fake
         server=m.ThreadingHTTPServer(("127.0.0.1",0),m.Handler)
@@ -61,7 +62,12 @@ def main():
             assert request("/v1/models",owner="other-user").code==401
             assert json.load(request("/v1/models"))["data"][0]["id"]=="GrevMind-Auto"
             payload={"model":"GrevMind-Auto","messages":[{"role":"user","content":"hello"}],"stream":True}
-            bad=dict(payload,tools=[{"name":"shell"}]);assert request("/v1/chat/completions",bad).code==400
+            gate.set()
+            advertised=dict(payload,tools=[{"type":"function","function":{"name":"frontend_tool_"+str(i),"parameters":{"type":"object"}}} for i in range(36)],tool_choice="auto",stream=False)
+            assert json.load(request("/v1/chat/completions",advertised))["choices"][0]["message"]["content"]=="Fixture answer"
+            advertised["tool_choice"]={"type":"function","function":{"name":"shell"}}
+            assert json.load(request("/v1/chat/completions",advertised))["choices"][0]["message"]["content"]=="Fixture answer"
+            gate.clear()
             bad=dict(payload,model="unapproved-cloud");assert request("/v1/chat/completions",bad).code==400
             assert m.normalize_messages([{"role":"user","content":[{"type":"text","text":"hello"},{"type":"text","text":"again"}]},{"role":"assistant","content":None}])==[{"role":"user","content":"hello\nagain"}]
             structured={"model":"GrevMind-Auto","messages":[{"role":"user","content":[{"type":"text","text":"hello"}]},{"role":"assistant","content":None}],"tools":[],"tool_choice":"auto","stream":False}
@@ -82,6 +88,6 @@ def main():
             payload["stream"]=False
             normal=json.load(request("/v1/chat/completions",payload))
             assert normal["choices"][0]["message"]["content"]=="Fixture answer"
-            print("PASS: routing, dated age response, authentication, cross-owner rejection, unapproved model/tool rejection, acknowledgement before provider completion, complete SSE and durable task state")
+            print("PASS: routing, dated age response, authentication, cross-owner rejection, unapproved model rejection and caller-tool isolation, acknowledgement before provider completion, complete SSE and durable task state")
         finally:gate.set();server.shutdown();server.server_close()
 if __name__=="__main__":main()
