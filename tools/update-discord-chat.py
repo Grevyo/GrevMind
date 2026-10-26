@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Validate and update Discord conversation handling, with rollback."""
-import copy,datetime,json,os,pathlib,shutil,subprocess,time
+import argparse,copy,datetime,json,os,pathlib,shutil,subprocess,time
 B=pathlib.Path('/media/SSD-SanDisk/GrevMind')
 def run(*args,**kwargs):return subprocess.run(args,check=True,timeout=kwargs.pop('timeout',180),**kwargs)
 def main():
+    parser=argparse.ArgumentParser();parser.add_argument('--personality-gpu',action='store_true');args=parser.parse_args()
     if os.geteuid()!=0:raise SystemExit('Run with sudo python3')
     if not os.path.ismount('/media/SSD-SanDisk'):raise SystemExit('SSD is not mounted')
     os.umask(0o077)
@@ -21,11 +22,15 @@ def main():
     image=json.loads(subprocess.check_output(['docker','inspect','grevmind-discord']))[0]['Image']
     run('docker','tag',image,'grevmind-discord:chat-base')
     build=B/'code/discord-chat-build';build.mkdir(mode=0o700,exist_ok=True)
-    for name in ('discord_bot.py','discord_chat_policy.py','conversation-personality.md','test_discord.py','probe_discord.py'):
+    for name in ('discord_bot.py','discord_chat_policy.py','discord_chat_candidate.py','conversation-personality.md','test_discord.py','probe_discord.py'):
         shutil.copyfile(B/'code/tools'/name,build/name)
-    (build/'Dockerfile').write_text('FROM grevmind-discord:chat-base\nCOPY --chown=999:1000 --chmod=0444 discord_bot.py discord_chat_policy.py conversation-personality.md test_discord.py probe_discord.py /app/\n')
+    (build/'Dockerfile').write_text('FROM grevmind-discord:chat-base\nCOPY --chown=999:1000 --chmod=0444 discord_bot.py discord_chat_policy.py discord_chat_candidate.py conversation-personality.md test_discord.py probe_discord.py /app/\n')
     run('docker','build','--pull=false','-t','grevmind-discord:chat-v2',str(build),timeout=600)
     candidate['services']['discord']['image']=json.loads(subprocess.check_output(['docker','image','inspect','grevmind-discord:chat-v2']))[0]['Id']
+    if args.personality_gpu:
+        service=candidate['services']['discord']
+        service.setdefault('environment',{}).update({'DISCORD_MAIN_MODEL':'qwen2.5:3b-instruct','DISCORD_MAIN_URL':'http://host.docker.internal:11434','DISCORD_MAIN_GPU':'true','DISCORD_PERSONALITY':'grounded'})
+        service['extra_hosts']=['host.docker.internal:host-gateway']
     pending=B/'code/discord-chat-candidate.json';pending.write_text(json.dumps(candidate,indent=2));os.chown(pending,999,1000)
     prefix=['docker','compose','-f',str(pending)]
     run(*prefix,'run','--rm','--no-deps','--entrypoint','python','discord','/app/test_discord.py')
@@ -39,7 +44,7 @@ def main():
                 state=json.loads(status_path.read_text())
                 if state.get('ready') and state.get('channel_available') and state.get('updated',0)>started:
                     print('PASS: updated Discord bot connected. Banter stays in chat; user/assistant roles are preserved; explicitly requested user mentions are supported.',flush=True)
-                    print('Fresh active chat context started; previous shared context database is preserved. Rollback: '+str(rollback),flush=True)
+                    print('Shared context is preserved; the old baseline database is retained separately. Rollback: '+str(rollback),flush=True)
                     return
             time.sleep(2)
         raise RuntimeError('Updated bot did not become ready')
