@@ -71,6 +71,7 @@ class Core:
         if not isinstance(event,str) or not isinstance(text,str) or len(text)>64000:raise ValueError('Invalid delivered reply')
         item=self.public.event(event)
         if not self.discord or item['server']!=self.discord['guild_id']:raise PermissionError('Wrong public conversation')
+        if self.public.decision(event) not in ('direct','consider'):raise PermissionError('This public input does not request a reply')
         if not text.strip():return {'ok':True,'recorded':False}
         with self.policy_lock:
             inserted=self.public.record('assistant:'+event,item['server'],'assistant','GrevMind',text,'voice' if source=='discord-voice' else 'text')

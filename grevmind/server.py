@@ -38,7 +38,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.write_json(200,operation(data,source))
             if source.startswith('discord') and isinstance(data.get('event_id'),str):
                 data['messages']=self.server.core.public_turns(data['event_id'])
-                data['optional_interjection']=self.server.core.public.decision(data['event_id'])=='consider'
+                decision=self.server.core.public.decision(data['event_id'])
+                if decision not in ('direct','consider'):return self.write_json(403,{'error':'This public input does not request a reply'})
+                data['optional_interjection']=decision=='consider'
             if data.get('model')!='grevmind':raise ValueError('Select grevmind')
             # Validate before SSE headers; ignore caller tool declarations entirely.
             from .history import turns,override
