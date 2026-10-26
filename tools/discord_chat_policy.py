@@ -14,8 +14,10 @@ PERSONALITY=(
 )
 def available_routes(text):
     routes=['fast']
-    if re.search(r'\b(python|powershell|pwsh|javascript|typescript|sql|traceback|debug|refactor|regex|dockerfile|write.{0,30}(?:code|script|function)|(?:build|make|create).{0,35}(?:gui|calculator|app|program))\b|```',text,re.I|re.S):routes.append('coding')
-    if re.search(r'\b(compare|analyse|analyze|architecture|trade.?offs|reason through|plan.{0,20}(?:project|migration))\b',text,re.I):routes.append('reasoning')
+    coding=r'\b(?:write|build|make|create|implement|fix|debug|refactor|review|test|convert|optimise|optimize|generate)\b.{0,100}\b(?:code|script|function|python|powershell|pwsh|javascript|typescript|sql|regex|dockerfile|gui|calculator|app|program|bug)\b|\b(?:debug|refactor)\s+(?:this|my|the)\b|\b(?:why|what.{0,15}wrong|help.{0,15}fix)\b.{0,80}\b(?:code|script|function|traceback)\b|```'
+    reasoning=r'\b(?:in.depth|detailed|comprehensive|full|deep|thorough)\b.{0,70}\b(?:research|analysis|comparison|architecture|plan)\b|\b(?:compare|analyse|analyze)\b.{0,80}\bin detail\b|(?:^|please\s+)(?:research|investigate)\b|\breason through\b|\b(?:design|plan)\b.{0,50}\b(?:architecture|migration|deployment|security)\b'
+    if re.search(coding,text,re.I|re.S):routes.append('coding')
+    if re.search(reasoning,text,re.I|re.S):routes.append('reasoning')
     return routes
 def conversation_payload(turns,question,speaker):
     routes=available_routes(question)
