@@ -24,7 +24,12 @@ def main():
         item=json.loads(existing.stdout)[0]
         if item.get('Config',{}).get('Labels',{}).get('com.docker.compose.project')!='grevmind-chat-lab':raise SystemExit('Unexpected container owns lab name; stopped')
         if item['State']['Running']:raise SystemExit('Lab is already running; inspect before restarting')
-    with socket.socket() as probe:probe.bind(('127.0.0.1',18883))
+    # Recently closed HTTP connections can retain TIME_WAIT sockets after the
+    # lab stops. Match server socket reuse semantics without sharing listeners.
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        try:probe.bind(('127.0.0.1',18883))
+        except OSError as error:raise SystemExit('Lab port is unavailable; no existing service was stopped. '+str(error)) from None
     image=json.loads(subprocess.check_output(['docker','inspect','grevmind-main-cpu']))[0]['Image']
     spec={'name':'grevmind-chat-lab','services':{'lab':{'image':image,'container_name':'grevmind-chat-lab','user':'999:1000','cpus':3,'mem_limit':'8g','read_only':True,'cap_drop':['ALL'],'security_opt':['no-new-privileges:true'],'restart':'no','environment':{'HOME':'/home/ollama','OLLAMA_HOST':'0.0.0.0:11434','OLLAMA_MODELS':'/models','CUDA_VISIBLE_DEVICES':'-1','NVIDIA_VISIBLE_DEVICES':'void','OLLAMA_NUM_PARALLEL':'1','OLLAMA_MAX_LOADED_MODELS':'1'},'volumes':[str(state/'home')+':/home/ollama',str(state/'models')+':/models'],'tmpfs':['/tmp:size=128m,mode=1777'],'ports':['127.0.0.1:18883:11434'],'logging':{'driver':'none'}}}}
     compose=B/'code/conversation-lab.compose.json';compose.write_text(json.dumps(spec,indent=2));os.chown(compose,999,1000)
