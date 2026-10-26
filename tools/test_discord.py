@@ -7,6 +7,10 @@ for request in ('yo Grevmind give @Dont Of The Know some shit','just give him so
     assert checked_route(request,'coding')=='fast'
     assert 'format' not in conversation_payload([],request,'Brev')
 assert 'coding' in available_routes('Write a Python function that adds two numbers.')
+for request in ('I was learning Python today','What is Python?','compare tea and coffee','that research sounds boring','George is terrible at coding'):
+    assert available_routes(request)==['fast'],request
+for request,route in [('Debug this Python function','coding'),('Create a PowerShell calculator GUI','coding'),('Do a thorough analysis of this migration plan','reasoning'),('Research the latest GPU prices','reasoning')]:
+    assert route in available_routes(request),(request,route)
 payload=conversation_payload([('Brev','hello'),('GrevMind','Alright, Brev.')],'how are you?','Brev')
 assert payload['messages'][-2]=={'role':'assistant','content':'Alright, Brev.'}
 assert payload['messages'][-1]['content']=='Brev: how are you?'
