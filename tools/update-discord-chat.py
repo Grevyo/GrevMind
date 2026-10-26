@@ -23,7 +23,7 @@ def main():
     build=B/'code/discord-chat-build';build.mkdir(mode=0o700,exist_ok=True)
     for name in ('discord_bot.py','discord_chat_policy.py','conversation-personality.md','test_discord.py','probe_discord.py'):
         shutil.copyfile(B/'code/tools'/name,build/name)
-    (build/'Dockerfile').write_text('FROM grevmind-discord:chat-base\nCOPY discord_bot.py discord_chat_policy.py conversation-personality.md test_discord.py probe_discord.py /app/\n')
+    (build/'Dockerfile').write_text('FROM grevmind-discord:chat-base\nCOPY --chown=999:1000 --chmod=0444 discord_bot.py discord_chat_policy.py conversation-personality.md test_discord.py probe_discord.py /app/\n')
     run('docker','build','--pull=false','-t','grevmind-discord:chat-v2',str(build),timeout=600)
     candidate['services']['discord']['image']=json.loads(subprocess.check_output(['docker','image','inspect','grevmind-discord:chat-v2']))[0]['Id']
     pending=B/'code/discord-chat-candidate.json';pending.write_text(json.dumps(candidate,indent=2));os.chown(pending,999,1000)
