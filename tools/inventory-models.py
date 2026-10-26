@@ -12,7 +12,8 @@ def main():
         rows=[json.loads(line) for line in output.splitlines() if line.strip()]
     roots={B/'models/models',B/'chat-lab/models'}
     for row in rows:
-        for mount in row.get('mounts',[]):
+        for mount in row.get('mounts') or []:
+            if mount.get('Type') not in ('bind','volume') or not mount.get('Source'):continue
             source=pathlib.Path(mount['Source']);target=mount.get('Destination','').lower()
             if 'ollama' in row.get('image','').lower() or any(word in target for word in ('model','huggingface','.cache')):
                 roots.update((source,source/'models',source/'.ollama/models',source/'ollama/models',source/'hub'))
