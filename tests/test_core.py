@@ -51,6 +51,22 @@ class CoreTests(unittest.TestCase):
     def test_voice_omits_footer(self):
         content=''.join(self.core.respond([{'role':'user','content':'Hi'}],source='discord-voice',voice=True))
         self.assertNotIn('grevmind:meta',content)
+    def test_old_turns_are_summarized_only_after_context_limit(self):
+        class LongConversation(FakeModel):
+            def __init__(self):super().__init__();self.summary_inputs=[]
+            def tokens(self,messages):return 10000 if len(messages)>30 else 500
+            def stream(self,messages,settings,deep=False,usage=None):
+                if messages[0]['content'].startswith('Summarise'):
+                    self.summary_inputs.extend(messages[1:]);usage.update(prompt_tokens=500,completion_tokens=12)
+                    yield 'Earlier confirmed callback facts, including the repaired kitchen tap.'
+                else:yield from super().stream(messages,settings,deep,usage)
+        model=LongConversation();self.core.client=model
+        messages=[{'role':'user','content':'Message '+str(i)} for i in range(80)]
+        answer=''.join(self.core.respond(messages))
+        self.assertEqual(len(model.summary_inputs),68)
+        self.assertEqual(model.received[-1]['content'],'Message 79')
+        self.assertIn('repaired kitchen tap',model.received[1]['content'])
+        self.assertIn('older turns summarised',answer)
     def test_public_store_separates_servers_and_is_idempotent(self):
         store=PublicHistory(self.root/'public.sqlite')
         store.record('1','server-a','user','George','Hi')

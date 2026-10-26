@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from .history import turns,override,footer
 from .routing import choose
 from .model import LocalModel
+from .context import fit,ContextTooLong
 
 class Core:
     def __init__(self,config_dir,state_dir,client=None):
@@ -36,6 +37,9 @@ class Core:
         prepared=[{'role':'system','content':system}]+[
             {'role':m['role'],'content':(m['name']+': ' if m.get('name') else '')+m['content']} for m in normalized]
         try:
+            context_settings=dict(self.settings,output_tokens=self.settings['deep_output_tokens'] if mode=='deep' else self.settings['output_tokens'])
+            prepared,summarized,summary_in,summary_out=fit(prepared,self.client,context_settings)
+            if summarized:reason+='; older turns summarised to fit context'
             count=self.client.tokens(prepared)
             usage['prompt_tokens']=count
             reserve=self.settings['deep_output_tokens'] if mode=='deep' else self.settings['output_tokens']
@@ -47,8 +51,13 @@ class Core:
             for text in self.client.stream(prepared,self.settings,deep=mode=='deep' and self.settings['supports_thinking'],usage=usage):
                 if first is None:first=time.monotonic()-started
                 yield text
+            usage['prompt_tokens']=usage.get('prompt_tokens',0)+summary_in
+            usage['completion_tokens']=usage.get('completion_tokens',0)+summary_out
             if first is None:raise RuntimeError('No answer content returned')
             status='complete'
+        except ContextTooLong:
+            status='context_limit'
+            yield 'This conversation exceeds the current context budget and I couldn’t safely summarise it. I haven’t silently removed earlier messages. Start a new chat or provide a shorter document.'
         except GeneratorExit:
             status='cancelled';raise
         except Exception:
