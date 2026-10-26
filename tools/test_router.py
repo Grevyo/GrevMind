@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Behavioural router tests; fake providers, temporary owner data, no external calls."""
-import importlib.util,json,os,pathlib,tempfile,threading,urllib.request,urllib.error
+import importlib.util,json,os,pathlib,tempfile,threading,urllib.request,urllib.error,sqlite3
 def main():
     os.environ["ROUTER_API_KEY"]="test-key-"+"x"*40;os.environ["PRIMARY_USER_ID"]="owner"
     with tempfile.TemporaryDirectory() as tmp:
@@ -13,6 +13,34 @@ def main():
         for text,route in [("hello","fast"),("write a Python function","coding"),("compare these designs","reasoning"),("remember my preference","memory"),("/code explain this","coding"),("delete a file","fast")]:
             assert m.choose(text)==route,(text,m.choose(text))
         assert m.age_reply("How old am I?")=="You told me you were 28 on 25 October 2026."
+        assert m.choose("I am 28 years old")=="memory"
+        assert m.age_reply("Please remember my age is 29") is None
+        # A model claiming success is insufficient; verify only the same session's tool result.
+        (root/"config").mkdir()
+        (root/"config/agent-api.env").write_text("API_SERVER_KEY=fixture")
+        with sqlite3.connect(root/"agent/state.db") as c:
+            c.execute("create table messages (session_id text,role text,tool_name text,content text)")
+            c.execute("insert into messages values (?,?,?,?)",("other-session","tool","memory",json.dumps({"success":True})))
+        class FakeResponse:
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def __iter__(self):
+                yield ("data: "+json.dumps({"choices":[{"delta":{"content":"I saved that permanently."}}]})+"\n").encode()
+                yield b"data: [DONE]\n"
+        original_request=m.json_request
+        m.json_request=lambda *a,**kw:FakeResponse()
+        memory_payload={"messages":[{"role":"user","content":"Remember my preference permanently."}],"_grevmind_session":"this-session"}
+        memory_output=[]
+        m.generate(memory_payload,"memory",memory_output.append)
+        assert memory_payload.get("_memory_write_unverified")
+        assert "couldn’t verify" in "".join(memory_output)
+        assert "I saved that permanently." not in "".join(memory_output)
+        with sqlite3.connect(root/"agent/state.db") as c:
+            c.execute("insert into messages values (?,?,?,?)",("this-session","tool","memory",json.dumps({"success":True})))
+        memory_payload.pop("_memory_write_unverified");memory_output=[]
+        m.generate(memory_payload,"memory",memory_output.append)
+        assert memory_output==["Saved to your persistent memory."]
+        m.json_request=original_request
         gate=threading.Event()
         def fake(data,route,emit):
             gate.wait(5);emit("Fixture answer")
