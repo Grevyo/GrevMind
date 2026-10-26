@@ -1,7 +1,17 @@
 """Offline checks for channel isolation, context limits and Discord message sizing."""
-import ast,asyncio,json,pathlib,sqlite3,tempfile,types
+import ast,asyncio,json,os,pathlib,re,sqlite3,tempfile,time,types
 from contextlib import contextmanager
 from discord_chat_policy import available_routes,conversation_payload,checked_route
+from discord_participation import participation_mode,stop_requested
+assert participation_mode('I am getting some food')=='silent'
+assert participation_mode('GrevMind, you there?')=='direct'
+assert participation_mode('what?',reply_to_bot=True)=='direct'
+assert participation_mode('what?',recent_followup=True)=='direct'
+assert participation_mode('anyone know the answer?',reply_to_person=True)=='silent'
+assert participation_mode('anyone know the answer?',other_mentions=True)=='silent'
+assert participation_mode('anyone know how RAM works?')=='consider'
+assert stop_requested('GrevMind, stop replying')
+assert not stop_requested('GrevMind, shut George down')
 for request in ('yo Grevmind give @Dont Of The Know some shit','just give him some shit, swear at him or something and at @Dont Of The Know in your reply as well, this is george','hello','you are chatting shit'):
     assert available_routes(request)==['fast']
     assert checked_route(request,'coding')=='fast'
@@ -52,4 +62,52 @@ async def concurrency_check():
     assert client.queue._unfinished_tasks==0
 asyncio.run(concurrency_check())
 print('PASS: main replies can complete while a specialist is occupied.')
+
+async def participation_check():
+    definition=next(n for n in source.body if isinstance(n,ast.ClassDef) and n.name=='GrevMind')
+    records=[];sent=[];requests=[]
+    env={'discord':types.SimpleNamespace(Client=object),'asyncio':asyncio,'json':json,'re':re,'time':time,'os':os,
+        'MODELS':{'fast':'test-main','coding':'test-coder'},'MAIN':'test-provider','participation_mode':participation_mode,'stop_requested':stop_requested,
+        'permitted':lambda m:True,'record':lambda who,text:records.append((who,text)),'turns':lambda:list(records),
+        'conversation_payload':conversation_payload,'checked_route':checked_route}
+    exec(compile(ast.Module(body=[definition],type_ignores=[]),'discord-participation-fixture','exec'),env)
+    client=env['GrevMind']();client.user=types.SimpleNamespace(id=999);client.contexts={};client.last_reply={};client.human_sequence=0;client.last_interjection=0;client.muted_until={};client.queue=asyncio.Queue(maxsize=8)
+    client.main_lock=asyncio.Lock();client.slots=asyncio.Semaphore(8)
+    class Typing:
+        async def __aenter__(self):return self
+        async def __aexit__(self,*args):pass
+    def message(mid,text,author=10,reference=None,mentions=None):
+        return types.SimpleNamespace(id=mid,content=text,clean_content=text,author=types.SimpleNamespace(id=author,display_name='Tester'),mentions=mentions or [],reference=reference,guild=types.SimpleNamespace(name='Test server'),channel=types.SimpleNamespace(name='test-channel',typing=Typing))
+    async def model(endpoint,payload):requests.append(payload);return 'Alright.'
+    async def send(message,text):sent.append(text)
+    client.model=model;client.send_reply=send
+    await client.on_message(message(1,'I am getting food.'))
+    assert client.queue.empty() and len(records)==1 and not requests and not sent
+    await client.on_message(message(2,'Anyone know this?',reference=types.SimpleNamespace(resolved=types.SimpleNamespace(author=types.SimpleNamespace(id=20)),message_id=50)))
+    assert client.queue.empty() and len(records)==2
+    direct=message(3,'GrevMind, are you there?')
+    await client.on_message(direct);assert client.queue.qsize()==1
+    queued=client.queue.get_nowait();await client.process_message(queued)
+    assert sum(text==direct.clean_content for who,text in records)==1,records
+    assert len(sent)==1 and len(requests)==1
+    client.last_reply={'author':10,'message_id':100,'sequence':client.human_sequence,'at':time.monotonic()}
+    await client.on_message(message(4,'what?'));assert client.queue.qsize()==1
+    queued=client.queue.get_nowait();client.queue.task_done();client.contexts.pop(queued.id)
+    await client.on_message(message(5,'I am back.',author=20))
+    await client.on_message(message(6,'what?'));assert client.queue.empty()
+    await client.on_message(message(7,'GrevMind, stop replying'));assert client.queue.empty() and client.muted_until
+    await client.on_message(message(8,'anyone know how RAM works?'));assert client.queue.empty()
+    await client.on_message(message(9,'GrevMind, answer this'));assert client.queue.qsize()==1 and not client.muted_until
+    queued=client.queue.get_nowait();client.queue.task_done();client.contexts.pop(queued.id)
+    await client.on_message(message(10,'anyone know how RAM works?'));assert client.queue.qsize()==1
+    async def decline(*args):return False
+    assert await client.worth_saying(message(11,'anyone know this?'),[]) is False
+    async def decision(endpoint,payload):return '{"should_reply":true}'
+    client.model=decision
+    assert await client.worth_saying(message(11,'anyone know how RAM works?'),[]) is True
+    client.worth_saying=decline
+    before=len(sent);queued=client.queue.get_nowait();await client.process_message(queued)
+    assert len(sent)==before and client.queue._unfinished_tasks==0
+asyncio.run(participation_check())
+print('PASS: unaddressed chat is retained silently; direct mentions, replies and follow-ups work; peer replies stay quiet; declined interjections send nothing; messages are not duplicated.')
 
