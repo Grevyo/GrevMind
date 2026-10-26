@@ -5,6 +5,7 @@
   "context_tokens": 8192,
   "output_tokens": 2048,
   "deep_output_tokens": 4096,
+  "deep_reasoning_tokens": 1024,
   "deep_history_chars": 24000,
   "temperature": 0.75,
   "top_p": 0.9,

@@ -16,7 +16,16 @@ class StreamTests(unittest.TestCase):
   with self.assertRaisesRegex(RuntimeError,'without completion'):
    list(self.client('data: {"choices":[{"delta":{"content":"Partial"}}]}\n\n').stream([],SETTINGS))
  def test_token_budget_cutoff_is_reported_as_failure(self):
+  usage={}
   with self.assertRaisesRegex(RuntimeError,'generation budget'):
-   list(self.client('data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n').stream([],SETTINGS))
+   list(self.client('data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: {"choices":[],"usage":{"completion_tokens":100}}\n\ndata: [DONE]\n\n').stream([],SETTINGS,usage=usage))
+  self.assertEqual(usage['completion_tokens'],100)
+ def test_deep_reasoning_reserves_tokens_for_the_answer(self):
+  client=self.client('data: [DONE]\n\n');payloads=[]
+  def post(_path,payload):payloads.append(payload);return io.BytesIO(b'data: [DONE]\n\n')
+  client.post=post
+  list(client.stream([],dict(SETTINGS,deep_reasoning_tokens=64),deep=True))
+  self.assertEqual(payloads[0]['reasoning_budget_tokens'],64)
+  self.assertEqual(payloads[0]['max_tokens'],200)
 
 if __name__=='__main__':unittest.main()

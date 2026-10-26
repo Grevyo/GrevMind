@@ -25,16 +25,20 @@ class LocalModel:
           'min_p':settings['min_p'],'repeat_penalty':settings['repeat_penalty'],
           'max_tokens':settings['deep_output_tokens'] if deep else settings['output_tokens'],
           'chat_template_kwargs':{'enable_thinking':bool(deep)}}
+        if deep:payload['reasoning_budget_tokens']=settings.get('deep_reasoning_tokens',1024)
+        incomplete=False
         with self.post('/v1/chat/completions',payload) as response:
             for line in response:
                 if not line.startswith(b'data:'):continue
                 value=line[5:].strip()
-                if value==b'[DONE]':return
+                if value==b'[DONE]':
+                    if incomplete:raise RuntimeError('Local reply exceeded its generation budget')
+                    return
                 event=json.loads(value)
                 if event.get('error'):raise RuntimeError('Local model returned an error')
                 if usage is not None and event.get('usage'):usage.update(event['usage'])
                 for choice in event.get('choices',[]):
-                    if choice.get('finish_reason')=='length':raise RuntimeError('Local reply exceeded its generation budget')
+                    if choice.get('finish_reason')=='length':incomplete=True
                     # Reasoning remains internal; user output is the final answer only.
                     text=choice.get('delta',{}).get('content')
                     if text:yield text
