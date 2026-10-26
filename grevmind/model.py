@@ -34,6 +34,8 @@ class LocalModel:
                 if event.get('error'):raise RuntimeError('Local model returned an error')
                 if usage is not None and event.get('usage'):usage.update(event['usage'])
                 for choice in event.get('choices',[]):
+                    if choice.get('finish_reason')=='length':raise RuntimeError('Local reply exceeded its generation budget')
                     # Reasoning remains internal; user output is the final answer only.
                     text=choice.get('delta',{}).get('content')
                     if text:yield text
+        raise RuntimeError('Local model stream ended without completion')
