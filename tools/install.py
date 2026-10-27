@@ -10,8 +10,8 @@ def env_read(path):
     return values
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--apply',action='store_true');parser.add_argument('--connect-web',action='store_true');parser.add_argument('--discord',action='store_true');parser.add_argument('--voice',action='store_true');parser.add_argument('--check-group',action='store_true');args=parser.parse_args()
-    if (args.connect_web or args.discord or args.voice or args.check_group) and not args.apply:raise SystemExit('Connection changes and group probes require --apply')
+    parser=argparse.ArgumentParser();parser.add_argument('--apply',action='store_true');parser.add_argument('--connect-web',action='store_true');parser.add_argument('--discord',action='store_true');parser.add_argument('--voice',action='store_true');parser.add_argument('--check-group',action='store_true');parser.add_argument('--research',action='store_true');args=parser.parse_args()
+    if (args.connect_web or args.discord or args.voice or args.check_group or args.research) and not args.apply:raise SystemExit('Connection changes and probes require --apply')
     source=pathlib.Path(__file__).resolve().parents[1];base=pathlib.Path('/media/SSD-SanDisk/GrevMind')
     if not os.path.ismount(base.parent):raise SystemExit('STOP: SSD is not mounted')
     if source!=base/'code/rework':raise SystemExit('Stage the checked-out source at '+str(base/'code/rework'))
@@ -66,6 +66,9 @@ def main():
     values.setdefault('GREVMIND_ROOT',str(base));values.setdefault('CORE_IMAGE','grevmind-core:rework')
     for key in ('WEB_API_KEY','DISCORD_API_KEY'):
         if not values.get(key):values[key]=secrets.token_hex(32)
+    if args.research:
+        for key in ('RESEARCH_API_KEY','SEARXNG_SECRET'):
+            if not values.get(key):values[key]=secrets.token_hex(32)
     values.setdefault('PRIMARY_USER_ID','')
     values['MODEL_ALIAS']=config['model'];values['MODEL_FILE']=selected['file'];values['CONTEXT_TOKENS']=str(config['context_tokens'])
     values['MAIN_GPU_UUID']='GPU-1068090e-eccc-46cb-3923-4a81804be3b9'
@@ -99,6 +102,8 @@ def main():
         subprocess.run(['docker','exec','-i','grevmind-core','python','-'],input=(source/'tools/probe_group.py').read_text(encoding='utf8'),text=True,check=True,timeout=480)
         print('Real-model group probe completed in isolated state. Review its replies; no Discord messages were sent.',flush=True)
     if args.discord:
+        shared=subprocess.run(['docker','inspect','-f','{{.Image}} {{.State.Running}}','grevmind-discord-shared'],capture_output=True,text=True)
+        previous_shared=shared.stdout.strip().split() if shared.returncode==0 else []
         subprocess.run(compose+['--profile','discord','build','discord'],check=True,env=environment)
         prior=subprocess.run(['docker','inspect','-f','{{.State.Running}}','grevmind-discord'],capture_output=True,text=True)
         was_running=prior.returncode==0 and prior.stdout.strip()=='true'
@@ -112,7 +117,11 @@ def main():
             else:raise RuntimeError('New Discord gateway did not become ready')
         except Exception:
             subprocess.run(compose+['--profile','discord','stop','discord'],env=environment)
-            if was_running:subprocess.run(['docker','start','grevmind-discord'],check=True)
+            if len(previous_shared)==2 and previous_shared[1]=='true':
+                rollback=base/'backups'/('discord-image-rollback-'+str(time.time_ns())+'.json')
+                rollback.write_text(json.dumps({'services':{'discord':{'image':previous_shared[0]}}}));os.chmod(rollback,0o600)
+                subprocess.run(compose+['-f',str(rollback),'--profile','discord','up','-d','--no-deps','--pull','never','discord'],env=environment,check=True)
+            elif was_running:subprocess.run(['docker','start','grevmind-discord'],check=True)
             raise RuntimeError('Discord migration failed; previous running bot restored') from None
         print('PASS: new shared-core Discord text gateway connected. No test messages were sent.',flush=True)
     if args.voice:
@@ -133,6 +142,9 @@ def main():
             checked=subprocess.run(['docker','inspect','-f','{{.State.Running}}',old],capture_output=True,text=True)
             if checked.returncode==0 and checked.stdout.strip()=='true':subprocess.run(['docker','stop',old],check=True)
         print('Unused old GrevMind model/router/agent services stopped. Saved models, memories and rollback sources remain.',flush=True)
+    if args.research:
+        from install_research import apply as apply_research
+        apply_research(base,source,environment,compose,values,envfile)
     print('Deployment applied. Installer idempotency and live group/voice acceptance still need verification.',flush=True)
 
 if __name__=='__main__':main()

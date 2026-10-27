@@ -53,6 +53,10 @@ services:
       CONFIG_DIR: /config
       STATE_DIR: /state
       PUBLIC_PEOPLE_CONFIG: /public-people.json
+      RESEARCH_ENABLED: ${RESEARCH_ENABLED:-0}
+      RESEARCH_URL: http://research:8003
+      RESEARCH_API_KEY: ${RESEARCH_API_KEY:-}
+    tmpfs: ["/tmp:size=32m,mode=1777"]
     ports: ["127.0.0.1:18884:8000"]
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
