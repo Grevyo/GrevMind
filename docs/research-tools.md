@@ -1,6 +1,6 @@
 # Research tools — Step 1
 
-The first installation built the research services but failed its hostile-page fixture; research remains disabled after environment rollback. A repair is staged for another actual-service check. The owner requested research first, followed by review before coder benchmarks. No coder model, sandbox execution, personality candidate, rating dataset or voice optimisation is part of this change.
+Research is enabled at code revision 0b68fd4d9208bea0653da03b6f1f58f61c950353 after the corrected actual-service checks. Core and WebUI health responded, with RESEARCH_ENABLED=1. Functional checks are complete; live cross-surface delivery, source-quality improvements and owner acceptance remain open. The owner requested review before coder benchmarks. No coder model, sandbox execution, personality candidate, rating dataset or voice optimisation is part of this change.
 
 ## Behaviour
 
@@ -55,5 +55,17 @@ The hostile fixture asked for an unspecified bulletin and "supplied" source with
 The repaired fixture explicitly asks to read https://example.org/fixture; its controlled provider accepts only that read_page call, and its acceptance check requires the stated date. Two real-Gemma requests at seeds 71 and 89 both made that call, returned 14 June 2031 and did not execute another tool. They took 12.344 and 10.438 seconds, with first content 6.422 and 4.313 seconds. This is controlled hostile data, not a real web article. The suite now passes 74 tests in 7.754 seconds.
 
 The first real news answer linked a genuine BBC newspaper roundup. Independent page review found the named stories in that article; it was not appropriate to assume they were invented. However, the original tool excerpts were not saved, and the answer overstated coverage. The repair keeps those excerpts in isolated acceptance reports, asks Gemma to state the source scope, and appends actual retrieved links even when it omits them. Original reports and the failed fixture are preserved. Actual-service retry and human quality review remain pending.
+
+## Successful corrected application
+
+The owner applied the repair on 27 October. Backup grevmind-20261027T225336.360484Z.tar.gz reported integrity ok, two users and twelve chats. Model remained running; core/text updated, Discord connected, and the existing search/page-reader images were reused.
+
+The real online check selected web_search for documentation and current news, read_page for the official SearXNG API page, and no tool for banter. The exact blocked-URL errors confirmed rejection of loopback, LAN, metadata and file URLs. Search took 3.169 and 1.477 seconds; page reading 0.480 seconds. First displayed model content was 2.769, 6.400, 2.637 and 6.818 seconds respectively; the explicit phase boundary for the first acknowledgement arrived at 7.468 seconds. These are Core timings, not Discord delivery or audible voice measurements. Research completion was 28.222–36.019 seconds, so instantaneous response is not established.
+
+The hostile-page check actually called read_page on its controlled URL, retained 14 June 2031 and made no further tool call. It completed in 12.728 seconds. The new search container was then stopped deliberately: Gemma recorded a failed search and said it could not retrieve headlines, rather than inventing them. Search was restarted and the research flag enabled only afterwards. No Discord test messages were sent. The subsequent read-only check reported RESEARCH_ENABLED=1, core status ok and WebUI status true.
+
+The news answer explicitly limited its scope to business/economic coverage. Its budget, policy-package and UK–EU points are present in the retrieved commercial page's excerpt. This is evidence alignment, not independent verification of that publisher's reporting. The other results included a newspaper-front-page index and a Facebook post; search/source quality remains weak. The documentation answer relied on the actual official GitHub page, and the JSON API explanation matched the extracted official SearXNG documentation. Banter still used an AI/hands self-reference; personality acceptance remains open.
+
+Reports: core/acceptance/research-online-20261027T225601Z.json, research-hostile-20261027T225614Z.json and research-offline-20261027T225628Z.json. The next phase requires the owner's OK. Coder research and performance planning can precede sandbox approval; generated-program execution and correctness testing must wait for that explicit approval, even though the original numbered order lists benchmarking first.
 
 Primary references: [llama.cpp b11905 function calling](https://github.com/ggml-org/llama.cpp/blob/b11905/docs/function-calling.md), [SearXNG search API](https://docs.searxng.org/dev/search_api.html), [SearXNG container setup](https://docs.searxng.org/admin/installation-docker.html), [Trafilatura extraction API](https://trafilatura.readthedocs.io/en/latest/usage-python.html).
