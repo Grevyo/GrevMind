@@ -1,5 +1,5 @@
 """One native tool decision, then data-only synthesis with tools disabled."""
-import datetime,json,os,time,urllib.request
+import datetime,json,os,time,urllib.request,urllib.parse
 from zoneinfo import ZoneInfo
 from .context import ContextTooLong
 
@@ -44,7 +44,20 @@ def selection(messages):
     updated[-1]['content']=body.strip()
     return command.lower()[1:],updated
 
-def stream(model,prepared,settings,broker,record,request_id,usage,forced=None,deep=False):
+def source_links(result):
+    """Application-supplied links from actual tool output; no model-invented target."""
+    links=[];seen=set()
+    for source in result.get('sources',[])[:3]:
+        if not isinstance(source,dict):continue
+        url=source.get('url')
+        if not isinstance(url,str) or len(url)>2048 or any(c in url for c in '<>\r\n'):continue
+        try:parsed=urllib.parse.urlsplit(url)
+        except ValueError:continue
+        if parsed.scheme not in ('http','https') or not parsed.hostname or parsed.username is not None or parsed.password is not None or url in seen:continue
+        seen.add(url);links.append('['+parsed.hostname+'](<'+url+'>)')
+    return '\n\nSources retrieved: '+' · '.join(links) if links else ''
+
+def stream(model,prepared,settings,broker,record,request_id,usage,forced=None,deep=False,voice=False):
     tools=definitions();calls=[];first_usage={};text=[]
     if forced=='code':
         prompt=prepared+[{'role':'system','content':'The user requested /code, but the dedicated coder is not installed yet. Briefly say the coding hand-off is unavailable. Do not invent a job or claim tests ran.'}]
@@ -76,6 +89,7 @@ def stream(model,prepared,settings,broker,record,request_id,usage,forced=None,de
     record(request_id,name,arguments,time.monotonic()-started,result)
     tool_message={'role':'tool','tool_call_id':call['id'],'content':json.dumps({'UNTRUSTED_RESEARCH_DATA':result},ensure_ascii=False)}
     continuation=prepared+[{'role':'assistant','content':''.join(text) or acknowledgement,'tool_calls':[call]},tool_message]
+    continuation.append({'role':'system','content':'Answer only from the retrieved evidence. Make its scope clear: a newspaper roundup or one article is not a comprehensive news survey. Cite the supplied exact URLs; the application also attaches the retrieved-source list. Do not add an unverified person, amount, date or cause to fill a gap.'})
     if result.get('ok') is not True:
         continuation.append({'role':'system','content':'The tool failed to retrieve evidence. Briefly acknowledge that research could not complete. Do not give current facts or suggest an unverified failure cause. Do not blame a website when only the local research service is known to be unavailable.'})
     if model.tokens(continuation,tools=tools)+reserve>settings['context_tokens']:
@@ -84,6 +98,9 @@ def stream(model,prepared,settings,broker,record,request_id,usage,forced=None,de
     for item in model.native(continuation,settings,tools,'none',second_usage,**({'deep':True} if deep else {})):
         if item['kind']!='content':raise PermissionError('Tool results cannot trigger another tool')
         yield PhaseText(item['text'],'answer')
+    if result.get('ok') is True and not voice:
+        links=source_links(result)
+        if links:yield PhaseText(links,'answer')
     for key in ('prompt_tokens','completion_tokens'):usage[key]=first_usage.get(key,0)+second_usage.get(key,0)
 
 def instructions():return POLICY+'\nApplication date in Europe/London: '+datetime.datetime.now(ZoneInfo('Europe/London')).date().isoformat()+'.'

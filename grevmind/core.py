@@ -141,7 +141,7 @@ class Core:
                     db.execute('INSERT OR REPLACE INTO tool_calls VALUES (?,?,?,?,?,?,?,?,?,?)',(
                       request_id+':research',request_id,datetime.datetime.now(datetime.timezone.utc).isoformat(),source,name,
                       json.dumps(arguments,ensure_ascii=False),duration,None if result.get('ok') is None else int(result.get('ok') is True),str(result.get('error',''))[:300],self.settings['model']))
-            generated=(research.stream(self.client,prepared,self.settings,self.research,record_tool,identifier,usage,research_forced,deep=mode=='deep' and self.settings['supports_thinking'])
+            generated=(research.stream(self.client,prepared,self.settings,self.research,record_tool,identifier,usage,research_forced,deep=mode=='deep' and self.settings['supports_thinking'],voice=voice)
               if self.research else self.client.stream(prepared,self.settings,deep=mode=='deep' and self.settings['supports_thinking'],usage=usage))
             decision_prefix=''
             for text in generated:
