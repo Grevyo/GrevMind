@@ -27,3 +27,5 @@ Text and voice share public server context. Private web conversations/profile ar
 No model is selected simply because it fits RAM. Candidate benchmarks report complete conversation samples, first-content latency, decode speed, RAM, VRAM, and cache behaviour. Gemma measured 12.823 generated tokens/s and 2.408–3.533 s warm first content with the approved style. The original <2 s text target was relaxed by the user; the <2.5 s voice target is still unverified and is unlikely with sequential transcription, Gemma generation and synthesis at these measured speeds.
 
 Deployment and verification: [docs/deployment.md](docs/deployment.md). Actual results and unfinished acceptance checks: [docs/rework-validation.md](docs/rework-validation.md).
+
+The next staged text update adds account-ID-based speaker/reply/mention context, optional contributions to group activities and statements, and locally configured account-specific banter. Its 52 fixture checks pass; real-model group review and live channel testing remain pending. See [group participation](docs/discord-group-participation.md).
