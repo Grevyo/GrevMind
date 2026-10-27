@@ -23,7 +23,18 @@ def main():
        ('333','Dont Know','sam_fixture','GrevMind, what is a save file?',{'mentioned':True})]),
       ('personal_coordination',True,[
        ('111','Host','host_fixture','Sam, text me your address privately; I will collect you at six.',{'reply_to_author':'333','reply_to_message':'earlier'}),
-       ('333','Sam','sam_fixture','Already sent it to you. See you then.',{'reply_to_author':'111','reply_to_message':'previous','reply_to_person':True})])]
+       ('333','Sam','sam_fixture','Already sent it to you. See you then.',{'reply_to_author':'111','reply_to_message':'previous','reply_to_person':True})]),
+      ('flatpack_banter',False,[
+       ('111','Casey','casey_fixture','I fitted the drawers backwards.',{}),
+       ('222','Morgan','morgan_fixture','The instructions are currently under my coffee.',{}),
+       ('333','Taylor','taylor_fixture','At least we finally found a use for them.',{})]),
+      ('group_activity',False,[
+       ('111','Casey','casey_fixture','We are doing a geography quiz.',{}),
+       ('333','Taylor','taylor_fixture','Morgan has written London for every answer.',{}),
+       ('222','Morgan','morgan_fixture','Consistency is the key to success.',{})]),
+      ('settled_acknowledgement',True,[
+       ('111','Casey','casey_fixture','That is the booking sorted then.',{}),
+       ('222','Morgan','morgan_fixture','All confirmed, see you Monday.',{})])]
     for case,expected_silent,messages in fixtures:
         with tempfile.TemporaryDirectory(prefix='group-probe-',dir=ROOT) as temporary:
             state=pathlib.Path(temporary);guild=json.loads(pathlib.Path('/config/discord.json').read_text())

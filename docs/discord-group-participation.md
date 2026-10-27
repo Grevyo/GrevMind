@@ -12,7 +12,7 @@ Queued optional replies are discarded when a newer user turn has arrived, includ
 
 The adapter supplies author ID, current username, current display name, mentioned accounts, and reply-message/reply-author IDs. Raw <@ID> references are retained. It fetches an unresolved reply only within the permitted channel; unavailable targets remain unknown rather than guessed. Display names and usernames are labels, never the identity key.
 
-Each stored user turn has its own authenticated identity header. Account IDs survive later label changes; two people sharing a nickname remain distinct. Existing public rows preserve the already recorded author ID on migration. The same header carries medium and engagement, so optional/direct turns share a stable system prefix instead of replacing it at the start of the prompt. Older-history summaries are instructed to preserve IDs and aliases.
+Each stored user turn has its own authenticated identity header. The staged personality update renders it as a compact sentence with quoted labels, rather than a JSON transcript header that the model sometimes copied. Account IDs survive later label changes; two people sharing a nickname remain distinct. Existing public rows preserve the already recorded author ID on migration. The same header carries medium and engagement, so optional/direct turns share a stable system prefix instead of replacing it at the start of the prompt. Older-history summaries are instructed to preserve IDs and aliases.
 
 Mentioning somebody does not make them the author. Replying to somebody does not make their nickname the current speaker. Labels are JSON-quoted data; a newline in a name cannot become a new application-authored message header. Web callers cannot supply authenticated Discord identity metadata or receive these public preferences.
 
@@ -24,7 +24,7 @@ The owner-requested cutting preference is saved outside Git in /media/SSD-SanDis
 
 52 fixture tests passed in 7.289 seconds. They cover renamed usernames/nicknames, copied labels, mention/reply identity, the target of an earlier bot answer, old-schema migration, duplicate identity rejection, quoted labels, private-web separation, stale replies, cooldown and unchanged voice gating. They do not prove the model's conversational judgement or tone.
 
-The installer can run four real-model synthetic reviews after installation with --check-group: joining activity, the configured person's changed nickname, a different account copying the nickname, and personal coordination that should be left alone. These use isolated temporary state and synthetic accounts. Reports are saved under core/acceptance; no production transcript is imported and no Discord message is posted. A report is for human review, not a passed three-person live test.
+The installer can run seven real-model synthetic reviews after installation with --check-group: the original four (joining activity, changed nickname, a different account copying the nickname, and private coordination), plus flatpack banter, a quiz and a settled booking. The original missed opportunity is retained. These use isolated temporary state and synthetic accounts. Reports are saved under core/acceptance; no production transcript is imported and no Discord message is posted. A report is for human review, not a passed three-person live test. Completion checks do not treat an unwanted comment as a semantic pass.
 
 ```sh
 sudo sh /media/SSD-SanDisk/GrevMind/code/rework/install.sh --apply --discord --check-group
@@ -41,3 +41,15 @@ The installed-model fixture review missed the intended banter contribution: join
 A follow-up comparison used the existing model through a temporary localhost-only SSH tunnel with temporary state and two requested seeds per scenario. It changed no live settings or production history. The installed wording stayed silent in both activity samples. Revised wording joined once but emitted an invented identity header; its second sample stayed silent. Both left personal coordination alone. The revision was rejected and not deployed. Two samples per case do not establish a population success rate. The tunnel was closed.
 
 Discord's documented user/member/message fields: https://github.com/discord/discord-api-docs/blob/main/developers/resources/user.mdx and https://github.com/discord/discord-api-docs/blob/main/developers/resources/guild.mdx.
+
+## Approved personality candidate, staged for testing
+
+The owner approved eight fictional group-style exchanges for testing on 27 October. They are in config/group-style-examples.json, separate from the existing ten shared examples. The group examples are supplied only to public Discord requests, explicitly labelled fictional and excluded from stored conversation and history summaries. No model weights, sampling settings or private WebUI profile were changed. This is prompt-based personality work, not a trained fine-tune.
+
+A JSON-header candidate with the examples leaked invented participant headers and was rejected. The selected compact-label candidate completed twenty initial/holdout replies without that leakage. It joined five of six sampled activity opportunities and left all four private coordination samples alone. Two settled-booking samples still produced unnecessary remarks; one also made an unsupported late-arrival dig. These small samples are qualitative evidence, not a population success rate or live-channel acceptance.
+
+On unseen music banter after a rename, one reply was: "If having taste means whatever it is you're listening to, I'll happily stay uncultured." Genuine questions still received useful explanations. Eight final requests through the actual revised Core distinguished renamed accounts sharing a label, kept an explicitly mentioned target separate from the speaker, declined to claim stream access, and did not carry the demonstrations' food/quiz/late-arrival facts into memory. Two requested seeds were used for each of those four cases.
+
+Warm first content in the holdout was about 3.3–5.8 seconds, with a cold prefix about 16.4 seconds. The expanded examples have a cost; no speed improvement is claimed. An alternate sampling profile was compared and rejected because it did not clearly improve the conversation. The selected settings remain unchanged.
+
+54 isolated software tests passed in 7.350 seconds. The extra checks verify that group examples stay out of private web prompts and stored public turns, and that the combined example budget is enforced. Real-model reports retain raw replies and timings, including failures. Apply the staged source with the command above, then review the seven installed-model cases and a real channel conversation. Voice tests remain deferred.

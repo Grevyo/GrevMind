@@ -90,3 +90,11 @@ WebUI administrator audio settings were changed through its UI to the local grev
 - https://github.com/ggml-org/llama.cpp/blob/b11905/tools/server/README.md
 
 Pinned quantized revisions and selection evidence are in config/candidates.json and config/selection.json.
+
+## Group personality follow-up, staged on 27 October
+
+The installed group review at c783189b47fe89c8caef3823c6d3e84299010212 missed unaddressed ranked banter. The owner then chose personality work before training and approved eight additional fictional group examples for testing. A candidate using compact identity labels and those examples joined five of six sampled activity opportunities across initial and unseen cases, and left four private coordination samples silent. It still made unnecessary remarks in both settled-booking samples. This candidate is staged, not installed or accepted as finished.
+
+The selected candidate did not leak participant headers in twenty initial/holdout outputs. Eight final requests using the revised Core checked fictional-example separation, rename/copycat identity recall, mentioned target versus author, and lack of stream access, with two requested seeds per case. The earlier JSON-header candidate leaked headers and was rejected. Alternative sampling did not clearly improve the replies and was not selected. Weights and production sampling remain unchanged.
+
+54 software fixtures passed in 7.350 seconds; real model output remains separately reviewed. Warm unseen-case first content was about 3.3–5.8 seconds and the cold prefix 16.4 seconds. See docs/discord-group-participation.md for scope and limitations. The seven-case installed probe retains the original missed opportunity and adds a settled exchange that should be silent. No Discord messages were sent by these evaluations, and voice acceptance is deferred.
