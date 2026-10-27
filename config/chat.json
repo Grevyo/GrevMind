@@ -1,7 +1,7 @@
 {
   "url": "http://llama:8080",
-  "model": "candidate-not-selected",
-  "supports_thinking": false,
+  "model": "gemma4-26b",
+  "supports_thinking": true,
   "context_tokens": 8192,
   "output_tokens": 2048,
   "deep_output_tokens": 4096,

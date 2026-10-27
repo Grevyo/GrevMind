@@ -41,10 +41,10 @@ def fetch(candidate):
  marker.write_text(json.dumps({'sha256':digest,'bytes':size,**candidate},indent=2))
  return target
 
-def server_command(candidate,model,port,threads=6):
+def server_command(candidate,model,port,threads=6,slots=1):
  runtime=json.loads((ROOT/'runtime/b11905/manifest.json').read_text())
  return [runtime['server'],'--model',str(model),'--alias',candidate['id'],'--host','127.0.0.1','--port',str(port),
-  '--ctx-size','8192','--parallel','1','--threads',str(threads),'--threads-batch',str(threads),'--poll','0',
+  '--ctx-size',str(8192*slots),'--parallel',str(slots),'--threads',str(threads),'--threads-batch',str(threads),'--poll','0',
   '--n-gpu-layers','99','--cpu-moe','--split-mode','none','--cache-type-k','q8_0','--cache-type-v','f16',
   '--flash-attn','off','--cache-prompt','--jinja','--metrics']
 

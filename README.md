@@ -4,7 +4,7 @@ Local conversation across Open WebUI and Discord, with one shared personality, h
 
 ## Rework status
 
-The integration-foundation branch is being rebuilt. The old deployment and one-off scripts are in archive/. This branch is not a claim that the replacement is deployed or that voice meets its latency target.
+The integration-foundation branch is being rebuilt. Gemma 4 26B-A4B is selected in source after three measured MoE comparisons and a ten-turn replay using the approved style examples. The user accepted approximately 3.3-second warm starts on 27 October. This selection is for conversation: coding edge-case and live voice acceptance remain open. The old deployment and one-off scripts are in archive/. The selection does not by itself mean the replacement is deployed.
 
 Step 1 inspection on 26 October 2026 found an i5-8500 (six cores), 125 GiB RAM, a Quadro P2000 (5 GiB) and Quadro K2200 (4 GiB). Both GPUs were detected and idle. The SanDisk volume was mounted with 799 GB free. The existing Discord bot depended on a stopped app-store Ollama endpoint and reported a connection error. Several unrelated applications were already stopped; their causes have not been established.
 
