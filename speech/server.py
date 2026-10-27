@@ -28,7 +28,8 @@ class Engine:
             spans=get_speech_timestamps(audio,VadOptions(min_silence_duration_ms=200,speech_pad_ms=0))
             if not spans:return {'text':'','vad_end_seconds':None,'processing_seconds':time.monotonic()-start}
             segments,_=self.whisper.transcribe(audio,language='en',vad_filter=True,
-              vad_parameters={'min_silence_duration_ms':200},beam_size=1,condition_on_previous_text=False)
+              vad_parameters={'min_silence_duration_ms':200},beam_size=1,condition_on_previous_text=False,
+              hotwords=self.config.get('stt_hotwords','GrevMind'))
             text=' '.join(segment.text.strip() for segment in segments)
             end=spans[-1]['end']/16000
             # No audio file, logging, transcription dataset or waveform cache is created.
@@ -89,6 +90,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers();self.wfile.write(raw)
     def do_GET(self):
         if self.path=='/health':return self.reply(200,{'ready':True,'raw_audio_storage':False})
+        if self.path in ('/v1/models','/v1/audio/voices'):
+            key=os.environ.get('TTS_API_KEY','')
+            if len(key)<32 or not hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+key):return self.reply(401,{'error':'Unauthorized'})
+            if self.path=='/v1/models':return self.reply(200,{'object':'list','data':[{'id':'kokoro','object':'model'}]})
+            return self.reply(200,{'voices':[{'id':self.server.engine.config['tts_voice'],'name':'Lewis (British English)'}]})
         return self.reply(404,{'error':'Not found'})
     def do_POST(self):
         self.connection.settimeout(30)
