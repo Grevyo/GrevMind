@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "publishers": [
+    {"id":"bbc","name":"BBC News","domains":["bbc.co.uk","bbc.com"],"profile":"bbc"},
+    {"id":"reuters","name":"Reuters","domains":["reuters.com"],"profile":"reuters"},
+    {"id":"ap","name":"Associated Press","domains":["apnews.com"],"profile":"ap"},
+    {"id":"guardian","name":"The Guardian","domains":["theguardian.com"],"profile":"dated"},
+    {"id":"sky","name":"Sky News","domains":["news.sky.com"],"profile":"sky"},
+    {"id":"itv","name":"ITV News","domains":["itv.com"],"profile":"itv"},
+    {"id":"ft","name":"Financial Times","domains":["ft.com"],"profile":"ft"},
+    {"id":"independent","name":"The Independent","domains":["independent.co.uk"],"profile":"independent"},
+    {"id":"telegraph","name":"The Telegraph","domains":["telegraph.co.uk"],"profile":"dated"}
+  ]
+}

@@ -95,14 +95,17 @@ def fetch(url,deadline=None):
 def read_page(url,deadline=None,extractor=None):
     deadline=deadline or time.monotonic()+12
     final,raw,mime=fetch(url,deadline)
+    metadata={}
     if mime=='text/plain':text=raw.decode('utf8',errors='replace')
     else:
         if extractor is None:
             try:
                 result=subprocess.run([sys.executable,'-B','-m','research.extract',final],input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                   timeout=max(.1,min(5,deadline-time.monotonic())),check=True,env={'PATH':os.environ.get('PATH',''),'LANG':'C.UTF-8','HOME':'/tmp'})
-                text=json.loads(result.stdout)['text']
+                parsed=json.loads(result.stdout);text=parsed.pop('text');metadata=parsed
+                if metadata.get('access_restricted'):raise FetchError('Page metadata declares restricted access; article body was not used')
+            except FetchError:raise
             except (subprocess.SubprocessError,ValueError,KeyError):raise FetchError('Page extraction failed or exceeded its time/memory limit')
         else:text=extractor(raw,url=final,include_comments=False,include_tables=False,fast=True) or ''
     if not text.strip():raise FetchError('No readable page text was extracted')
-    return {'url':final,'text':text[:2500],'truncated':len(text)>2500,'untrusted':True}
+    return {'url':final,'text':text[:2500],'truncated':len(text)>2500,'untrusted':True,**metadata}

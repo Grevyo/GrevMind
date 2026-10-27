@@ -8,7 +8,7 @@ from research import fetch as page
 from research.server import validate
 
 SETTINGS=json.loads(pathlib.Path('config/chat.json').read_text())
-def native_call(name='web_search',arguments=None):return {'id':'native-1','type':'function','function':{'name':name,'arguments':json.dumps(arguments or {'query':'public search','acknowledgement':'Let me check that.'})}}
+def native_call(name='web_search',arguments=None):return {'id':'native-1','type':'function','function':{'name':name,'arguments':json.dumps(arguments or {'query':'public search','purpose':'general','acknowledgement':'Let me check that.'})}}
 class Model:
     def __init__(self,attack=False,banter=False):self.choices=[];self.attack=attack;self.banter=banter
     def tokens(self,*args,**kwargs):return 500
@@ -55,7 +55,7 @@ class ResearchFlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary,patch('grevmind.research.instructions',return_value='Controlled research instruction'):
             core=Core('config',temporary,Model(),research_client=Broker());list(core.respond([{'role':'user','content':'Current public question'}]))
             with core.db() as db:row=db.execute('SELECT tool,arguments,success,answering_model FROM tool_calls').fetchone()
-            self.assertEqual(row,('web_search','{"query": "public search"}',1,SETTINGS['model']))
+            self.assertEqual(row,('web_search','{"query": "public search", "purpose": "general"}',1,SETTINGS['model']))
     def test_unknown_tool_or_extra_parameters_are_rejected(self):
         for name,args in [('exec_shell',{'query':'id'}),('web_search',{'query':'hi','url':'http://localhost'}),('read_page',{'url':'file:///etc/passwd'})]:
             with self.assertRaises(ValueError):validate(name,args)
