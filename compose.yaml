@@ -96,6 +96,8 @@ services:
       CORE_URL: http://core:8000
       DISCORD_API_KEY: ${DISCORD_API_KEY:?}
       DISCORD_CONFIG: /run/discord.json
+      STATUS_FILE: /tmp/status.json
+    tmpfs: ["/tmp:size=1m,mode=1777"]
     volumes:
       - type: bind
         source: ${GREVMIND_ROOT:?}/config/discord-bot.json
@@ -104,6 +106,11 @@ services:
         bind: {create_host_path: false}
     networks: [grevmind]
     depends_on: {core: {condition: service_healthy}}
+    healthcheck:
+      test: [CMD, python, -c, "import json,time; d=json.load(open('/tmp/status.json')); assert d['ready'] and time.time()-d['at']<20"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
     logging:
       driver: local
       options: {max-size: 10m, max-file: "3"}

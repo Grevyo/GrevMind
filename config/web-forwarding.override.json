@@ -1,0 +1,7 @@
+{
+  "services": {
+    "web": {
+      "environment": {"ENABLE_FORWARD_USER_INFO_HEADERS": "true"}
+    }
+  }
+}

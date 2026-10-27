@@ -4,7 +4,7 @@
   "stt_device": "cpu",
   "stt_compute_type": "int8",
   "stt_threads": 2,
-  "tts_voice": "bm_george",
+  "tts_voice": "bm_lewis",
   "tts_threads": 2,
   "note": "A benchmark proposal, not a deployed or measured speech selection."
 }

@@ -10,7 +10,8 @@ def env_read(path):
     return values
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--apply',action='store_true');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--apply',action='store_true');parser.add_argument('--connect-web',action='store_true');parser.add_argument('--discord',action='store_true');args=parser.parse_args()
+    if (args.connect_web or args.discord) and not args.apply:raise SystemExit('Connection changes require --apply')
     source=pathlib.Path(__file__).resolve().parents[1];base=pathlib.Path('/media/SSD-SanDisk/GrevMind')
     if not os.path.ismount(base.parent):raise SystemExit('STOP: SSD is not mounted')
     if source!=base/'code/rework':raise SystemExit('Stage the checked-out source at '+str(base/'code/rework'))
@@ -25,6 +26,12 @@ def main():
     if model.parent!=base/'models/gguf' or not model.is_file():raise SystemExit('STOP: selected model file missing or outside GGUF directory')
     if selected['id']!=config['model']:raise SystemExit('STOP: model configuration does not match selection')
     if not model.with_suffix('.verified.json').is_file():raise SystemExit('STOP: model integrity record missing')
+    integrity=json.loads(model.with_suffix('.verified.json').read_text())
+    if integrity.get('id')!=selected['id'] or integrity.get('revision')!=selected['revision'] or model.stat().st_size!=integrity.get('bytes'):
+        raise SystemExit('STOP: model integrity record does not match the selected file')
+    with model.open('rb') as handle:
+        if hashlib.file_digest(handle,'sha256').hexdigest()!=integrity.get('sha256'):
+            raise SystemExit('STOP: selected model checksum changed')
     if not (base/'runtime/b11905/manifest.json').exists():raise SystemExit('STOP: prepare the pinned llama.cpp runtime first')
     with subprocess.Popen(['docker','info','--format','{{.ServerVersion}}'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as check:
         output,error=check.communicate()
@@ -46,6 +53,7 @@ def main():
     text=''.join(key+'='+value+'\n' for key,value in values.items())
     if not envfile.exists() or envfile.read_text()!=text:
         tmp=envfile.with_suffix('.env.tmp');tmp.write_text(text);os.chmod(tmp,0o600);tmp.replace(envfile)
+    os.chown(envfile,999,1000)
     for relative in ('core','config/private'):
         path=base/relative;path.mkdir(parents=True,exist_ok=True);os.chown(path,999,1000);os.chmod(path,0o700)
     environment=dict(os.environ,DOCKER_CONFIG=str(base/'config/docker-cli'),BUILDX_CONFIG=str(base/'config/docker-cli/buildx'))
@@ -63,6 +71,32 @@ def main():
         if checked.returncode==0:break
         time.sleep(2)
     else:raise SystemExit('STOP: new model failed readiness; existing application services were not switched. Inspect rotated model logs.')
-    print('Core applied. Existing web, Discord, Ollama, voice and unrelated containers were not restarted. Configure WebUI through its Connections settings; no SQL edits.')
+    print('Shared model/core ready. No unrelated service was restarted.',flush=True)
+    if args.connect_web:
+        from connect_webui import connect
+        connect(base,source,environment,compose,values,envfile)
+    if args.discord:
+        subprocess.run(compose+['--profile','discord','build','discord'],check=True,env=environment)
+        prior=subprocess.run(['docker','inspect','-f','{{.State.Running}}','grevmind-discord'],capture_output=True,text=True)
+        was_running=prior.returncode==0 and prior.stdout.strip()=='true'
+        if was_running:subprocess.run(['docker','stop','grevmind-discord'],check=True)
+        try:
+            subprocess.run(compose+['--profile','discord','up','-d','--no-deps','--pull','never','discord'],check=True,env=environment)
+            for _ in range(30):
+                checked=subprocess.run(['docker','inspect','-f','{{.State.Health.Status}}','grevmind-discord-shared'],capture_output=True,text=True)
+                if checked.returncode==0 and checked.stdout.strip()=='healthy':break
+                time.sleep(3)
+            else:raise RuntimeError('New Discord gateway did not become ready')
+        except Exception:
+            subprocess.run(compose+['--profile','discord','stop','discord'],env=environment)
+            if was_running:subprocess.run(['docker','start','grevmind-discord'],check=True)
+            raise RuntimeError('Discord migration failed; previous running bot restored') from None
+        print('PASS: new shared-core Discord text gateway connected. No test messages were sent.',flush=True)
+    if args.connect_web and args.discord:
+        for old in ('grevmind-main-cpu','grevmind-router','grevmind-agent','grevmind-ollama'):
+            checked=subprocess.run(['docker','inspect','-f','{{.State.Running}}',old],capture_output=True,text=True)
+            if checked.returncode==0 and checked.stdout.strip()=='true':subprocess.run(['docker','stop',old],check=True)
+        print('Unused old GrevMind model/router/agent services stopped. Saved models, memories and rollback sources remain.',flush=True)
+    print('Core applied. Voice remains a separately measured profile. Installer idempotency and live group/voice acceptance still need verification.',flush=True)
 
 if __name__=='__main__':main()

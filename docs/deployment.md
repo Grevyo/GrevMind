@@ -29,6 +29,12 @@ The installer is resumable after build/download failures and never overwrites ex
 
 ## Open WebUI
 
+The maintained installer also supports `--apply --connect-web --discord`. It prompts privately for the primary owner's existing WebUI administrator email/password, uses WebUI's supported settings APIs, backs up the prior connection settings, and restores those settings if verification fails. It never fabricates a JWT or writes WebUI SQL. Password/session tokens are not saved. A narrow Compose overlay enables authenticated user-ID forwarding on the existing WebUI service if needed; this may briefly restart only GrevMind WebUI.
+
+After the new WebUI connection generates through the shared core, the installer builds the thin Discord adapter before stopping the old bot. If the new gateway fails readiness, it restores the previously running old bot. Only after both migrations succeed does it stop the unused GrevMind CPU model, old router, agent and old Ollama service. App-store Ollama and unrelated applications are not altered. The original services and saved data remain available for rollback. This migration path is fixture-tested and still needs privileged live execution.
+
+Background title, tag, follow-up and autocomplete generation are disabled by the connection migration so these auxiliary requests do not queue ahead of conversation or replace its cached prompt. Existing audio settings are preserved. The shared model becomes the default; an already open chat may still need its model picker refreshed.
+
 Use its administrator Connections settings to add the local OpenAI-compatible provider `http://grevmind-core:8000/v1` on grevmind_default, with WEB_API_KEY from the private server .env. Expose/select only grevmind once the new connection is verified. Existing WebUI provider configuration is persistent; do not assume changing an environment variable replaces it. No tool here writes into webui.db.
 
 For owner profile use, enable forwarding of the authenticated WebUI user ID and set PRIMARY_USER_ID to that exact owner. The optional confirmed profile belongs in /media/SSD-SanDisk/GrevMind/config/private/web-profile.md. If the owner header does not match, no profile is injected. Never mount that directory into Discord.

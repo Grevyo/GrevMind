@@ -1,5 +1,17 @@
 # Rework evidence and outstanding acceptance tests
 
+## 27 October 2026
+
+- Gemma 4 26B-A4B UD-Q4_K_M completed the same five-turn comparison: median 12.823 generated tokens/s; warm first content 3.245–3.395 s; uncached first content 9.766 s; P2000 3501 MiB; maximum process RSS 17.663 GiB. The user explicitly accepted approximately 3.3 s warm latency.
+- With the approved examples through the real core, all ten synthetic turns completed. Warm first content 2.408–3.533 s; uncached first content 13.585 s. It correctly retained the drip correction, recalled the dropped spanner and declined to invent unknown personal facts. Full transcripts are saved privately for review. This is not a live WebUI session.
+- Gemma deep mode completed in 182.517 s, first final-answer content at 102.427 s. Its six embedded tests passed when actually executed. An independent single-use-iterator test failed: the function iterates dependencies twice. Coding acceptance is still OPEN/FAILED for that input contract; it is not claimed correct merely because its own tests passed.
+- Gemma is selected in source as the conversation baseline; no live model switch has occurred yet. Its selection record explicitly limits the quality review to conversation.
+- `python -m unittest discover -s tests -q`: 34 fixture-based tests passed in 4.718 s, including streamed Discord edits, partial-send failures, delivery history updates and transactional WebUI settings rollback. Node voice pipeline: six offline tests passed. Neither suite proves live Discord/voice behaviour.
+- Speech runtime installation completed on the SSD. An incompatible transitive PyAV 19 release broke Faster Whisper's decoder; PyAV 16.1.0 was verified against its source and pinned. Small English and Medium English each transcribed all nine studio samples without word errors after normalising case/punctuation. Small: 2.205–2.421 s; medium: 6.712–7.366 s, CPU int8, two threads. Both GPU warmups failed and fell back to CPU. This misses the approximately one-second STT target; it is not a noisy-Discord accuracy result. Distil and TTS comparisons remain running.
+- Current space/ownership recheck at 00:28 UTC: SanDisk mounted, 739 GiB available; Docker NVMe 307 GiB available; GrevMind owned by 999:1000. No daemon storage reconfiguration.
+
+Privileged container build/Compose validation, actual WebUI/Discord migration, installer idempotency and live voice acceptance are still outstanding.
+
 ## 26 October 2026
 
 Only the shared-core source is being replaced. Live WebUI/Discord migration is not yet complete. No cloud AI code or AI-provider keys exist in the replacement core.
@@ -15,7 +27,7 @@ Only the shared-core source is being replaced. Live WebUI/Discord migration is n
 ### Not established
 
 - First raw-persona baseline, Qwen3-30B-A3B-Instruct-2507 Q4_K_M: five turns completed. Median decode 14.37 tokens/s; worst warm first content 0.701 s; first uncached request 9.833 s; process RSS 17.78 GiB; P2000 allocation 2017 MiB. Server startup took about 23.5 s before readiness. These exclude client speech latency and do not prove concurrent/multi-chat cache performance. Callback/correction worked, but the model invented a past personal incident for a joke and was too verbose. Quality FAILED; not deployed. Newer candidates remain in progress.
-- Qwen3.6-35B-A3B UD-Q4_K_M raw-persona comparison: five turns completed, median decode 16.17 tokens/s, worst warm first content 0.655 s, uncached first content 11.491 s, P2000 2671 MiB. The same question repeated four times and a repair detail was invented; quality FAILED. With the approved examples through the actual core, all ten synthetic turns completed, warm first content 0.538â€“1.243 s. Style and the dropped-spanner callback improved, but it contradicted the tap correction and inferred an unconfirmed washer repair. This is not a passed web acceptance test or a deployed model.
+- Qwen3.6-35B-A3B UD-Q4_K_M raw-persona comparison: five turns completed, median decode 16.17 tokens/s, worst warm first content 0.655 s, uncached first content 11.491 s, P2000 2671 MiB. The same question repeated four times and a repair detail was invented; quality FAILED. With the approved examples through the actual core, all ten synthetic turns completed, warm first content 0.538–1.243 s. Style and the dropped-spanner callback improved, but it contradicted the tap correction and inferred an unconfirmed washer repair. This is not a passed web acceptance test or a deployed model.
 - `node --test voice/test_pipeline.mjs`: six offline tests passed in 84.981 ms. Tests cover early sentence delivery, decimal/code handling, interruption during synthesis/playback, UTF-8 SSE framing and incomplete stream rejection. They do not establish Discord encryption, audible output or end-of-speech latency.
 - Long-history summarisation is implemented as a bounded, measured-context path preserving the recent twelve turns. It still requires real-model accuracy/latency testing; it explicitly refuses oversized individual messages or failed summaries instead of silently dropping context.
 - Automatic deep triage: only narrow explicit-depth/length rules exist so far; no classifier quality claim.

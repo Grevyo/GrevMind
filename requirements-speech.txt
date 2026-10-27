@@ -1,5 +1,6 @@
 # Optional benchmark environment; it is not imported by the core chat service.
 faster-whisper==1.2.1
+av==16.1.0
 ctranslate2==4.6.2
 nvidia-cudnn-cu12==9.1.0.70
 nvidia-cublas-cu12==12.4.5.8
