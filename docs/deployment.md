@@ -31,7 +31,7 @@ The installer is resumable after build/download failures and never overwrites ex
 
 The maintained installer also supports `--apply --connect-web --discord`. It prompts privately for the primary owner's existing WebUI administrator email/password, uses WebUI's supported settings APIs, backs up the prior connection settings, and restores those settings if verification fails. It never fabricates a JWT or writes WebUI SQL. Password/session tokens are not saved. A narrow Compose overlay enables authenticated user-ID forwarding on the existing WebUI service if needed; this may briefly restart only GrevMind WebUI.
 
-After the new WebUI connection generates through the shared core, the installer builds the thin Discord adapter before stopping the old bot. If the new gateway fails readiness, it restores the previously running old bot. Only after both migrations succeed does it stop the unused GrevMind CPU model, old router, agent and old Ollama service. App-store Ollama and unrelated applications are not altered. The original services and saved data remain available for rollback. This migration path is fixture-tested and still needs privileged live execution.
+After the new WebUI connection generates through the shared core, the installer builds the thin Discord adapter before stopping the old bot. If the new gateway fails readiness, it restores the previously running old bot. Only after both migrations succeed does it stop the unused GrevMind CPU model, old router, agent and old Ollama service. App-store Ollama and unrelated applications are not altered. The original services and saved data remain available for rollback. This migration was executed successfully on 27 October; actual group conversation acceptance remains pending.
 
 Background title, tag, follow-up and autocomplete generation are disabled by the connection migration so these auxiliary requests do not queue ahead of conversation or replace its cached prompt. Existing audio settings are preserved. The shared model becomes the default; an already open chat may still need its model picker refreshed.
 
@@ -53,7 +53,7 @@ python3 -m unittest discover -s tests -v
 
 These are fake-provider behavioural tests. They do not establish live quality or latency. Real model, WebUI, Discord and voice acceptance results are tracked separately in docs/rework-validation.md.
 
-Docker logs rotate at 10 MB Ãƒâ€” 3 using the local driver. The core emits routing metadata without conversation text; the same decisions are recorded in core/routing.sqlite. Docker-managed logs/images stay at the existing Docker root; application databases, runtime assets, model files and backups remain on the SSD.
+Docker logs rotate at 10 MB x 3 using the local driver. The core emits routing metadata without conversation text; the same decisions are recorded in core/routing.sqlite. Docker-managed logs/images stay at the existing Docker root; application databases, runtime assets, model files and backups remain on the SSD.
 
 ## Optional speech and voice profile
 
@@ -65,4 +65,16 @@ The voice image pins Node 24.22.1 and locks discord.js 14.27.0, @discordjs/voice
 
 Audio is decoded per speaker with a 30-second utterance and eight simultaneous receiver limit. VAD and STT run before any model response. A new speaker interrupts queued/playback audio immediately; late synthesis results are discarded. Completed spoken sentences alone are acknowledged into public history. Logs contain routing/performance metadata, not tokens, transcripts or waveforms. The received-vad-end-to-player-start metric measures received audio frames through the Discord player state. It is not an external mouth-to-ear measurement and cannot by itself establish physical end-of-speech latency.
 
-Do not enable this profile until speech selection, the shared model and live invitation tests are ready. Keep the old services available for rollback. Model/source tests are distinct from Discord-call acceptance.
+The measured profile is now selected: cached base.en CPU int8 and Kokoro Lewis, with existing authenticated Piper fallback. F5 was measured and rejected for this CPU configuration. See speech-measurements.md.
+
+After staging checked branch source, run:
+
+```sh
+sudo sh /media/SSD-SanDisk/GrevMind/code/rework/install.sh --apply --voice
+```
+
+This backs up data, applies the current core, builds the optional speech/voice images, reuses the existing private speech key, and waits for gateway/speech health. It does not ask for WebUI credentials again and does not join a call automatically. Speech selection and cached assets must exist before any mutation. No conversation model download is involved. A failed voice build leaves the text services available; inspect rotated logs and retain old speech services for rollback.
+
+Once ready, an authorised server member can join a voice channel and invite GrevMind with /join; /leave disconnects it. Real people must verify receive/send, silence, interruption and measured response latency. Do not manufacture a passed call from offline tests.
+
+WebUI audio settings are preserved by default. After the speech service is healthy, an administrator can point its OpenAI-compatible TTS base URL at http://grevmind-speech:8001/v1, retaining the existing private TTS key. The compatible speech endpoint uses that key, while Discord PCM/transcription endpoints use the distinct Discord adapter key. This switch is not performed by --voice.

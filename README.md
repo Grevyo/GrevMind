@@ -4,7 +4,7 @@ Local conversation across Open WebUI and Discord, with one shared personality, h
 
 ## Rework status
 
-The integration-foundation branch is being rebuilt. Gemma 4 26B-A4B is selected in source after three measured MoE comparisons and a ten-turn replay using the approved style examples. The user accepted approximately 3.3-second warm starts on 27 October. This selection is for conversation: coding edge-case and live voice acceptance remain open. The old deployment and one-off scripts are in archive/. The selection does not by itself mean the replacement is deployed.
+Gemma 4 26B-A4B now serves Open WebUI and Discord text through the shared core, after three measured MoE comparisons and a ten-turn replay using the approved style examples. The user accepted approximately 3.3-second warm starts on 27 October. The previous small-model/router services are stopped, with saved data and rollback sources preserved. Coding edge-case, actual browser conversation, live group and voice acceptance remain open. Historical implementations and one-off scripts are in archive/.
 
 Step 1 inspection on 26 October 2026 found an i5-8500 (six cores), 125 GiB RAM, a Quadro P2000 (5 GiB) and Quadro K2200 (4 GiB). Both GPUs were detected and idle. The SanDisk volume was mounted with 799 GB free. The existing Discord bot depended on a stopped app-store Ollama endpoint and reported a connection error. Several unrelated applications were already stopped; their causes have not been established.
 
@@ -24,6 +24,6 @@ The P2000 is reserved for a measured RAM-expert/GPU-attention llama.cpp candidat
 
 Text and voice share public server context. Private web conversations/profile are not included in Discord context. Voice raw audio must remain transient; conversation dataset collection is disabled unless approved separately.
 
-No model is selected simply because it fits RAM. Candidate benchmarks must report complete conversation samples, first-content latency, decode speed, RAM, VRAM, and cache behaviour. Targets are 8 generated tokens/s, <2 s warm first content, and <2.5 s end-of-speech to first voice audio; these are unverified acceptance targets, not promises.
+No model is selected simply because it fits RAM. Candidate benchmarks report complete conversation samples, first-content latency, decode speed, RAM, VRAM, and cache behaviour. Gemma measured 12.823 generated tokens/s and 2.408–3.533 s warm first content with the approved style. The original <2 s text target was relaxed by the user; the <2.5 s voice target is still unverified and is unlikely with sequential transcription, Gemma generation and synthesis at these measured speeds.
 
 Deployment and verification: [docs/deployment.md](docs/deployment.md). Actual results and unfinished acceptance checks: [docs/rework-validation.md](docs/rework-validation.md).
