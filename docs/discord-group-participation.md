@@ -1,6 +1,6 @@
 # Account-aware group participation
 
-Code revision c783189b47fe89c8caef3823c6d3e84299010212 is installed. No test messages were posted to Discord by the installer or model reviews.
+Code revision 9bd34a5ce0995e1c08b892a6d3b1933d0cefa2ba is installed. No test messages were posted to Discord by the installer or model reviews.
 
 ## When it may join in
 
@@ -42,7 +42,7 @@ A follow-up comparison used the existing model through a temporary localhost-onl
 
 Discord's documented user/member/message fields: https://github.com/discord/discord-api-docs/blob/main/developers/resources/user.mdx and https://github.com/discord/discord-api-docs/blob/main/developers/resources/guild.mdx.
 
-## Approved personality candidate, staged for testing
+## Approved personality candidate and comparison
 
 The owner approved eight fictional group-style exchanges for testing on 27 October. They are in config/group-style-examples.json, separate from the existing ten shared examples. The group examples are supplied only to public Discord requests, explicitly labelled fictional and excluded from stored conversation and history summaries. No model weights, sampling settings or private WebUI profile were changed. This is prompt-based personality work, not a trained fine-tune.
 
@@ -52,4 +52,12 @@ On unseen music banter after a rename, one reply was: "If having taste means wha
 
 Warm first content in the holdout was about 3.3–5.8 seconds, with a cold prefix about 16.4 seconds. The expanded examples have a cost; no speed improvement is claimed. An alternate sampling profile was compared and rejected because it did not clearly improve the conversation. The selected settings remain unchanged.
 
-54 isolated software tests passed in 7.350 seconds. The extra checks verify that group examples stay out of private web prompts and stored public turns, and that the combined example budget is enforced. Real-model reports retain raw replies and timings, including failures. Apply the staged source with the command above, then review the seven installed-model cases and a real channel conversation. Voice tests remain deferred.
+54 isolated software tests passed in 7.350 seconds. The extra checks verify that group examples stay out of private web prompts and stored public turns, and that the combined example budget is enforced. Real-model reports retain raw replies and timings, including failures. The owner applied the candidate as recorded below. Voice tests remain deferred.
+
+## Personality installation, 27 October
+
+The owner applied revision 9bd34a5ce0995e1c08b892a6d3b1933d0cefa2ba. Backup grevmind-20261027T181154.019054Z.tar.gz reported restore_integrity=ok, two users and twelve chats. The model remained running; core and text images rebuilt and the gateway reconnected. Subsequent core/WebUI health endpoints responded.
+
+The seven installed-model cases joined flatpack banter ("A coaster. Brilliant. Might as well use the manual to level the table while you're at it.") and the geography quiz. The quiz response assumed a pub that the fixture had not established. Ranked-game banter still returned silence. The renamed-account comeback was sharper: "Big talk for someone who's probably one bad spawn away from a meltdown. Show us then." The copied nickname received a useful save-file answer; private coordination and the settled booking were correctly silent in this run.
+
+First content in responding cases was 2.759–5.288 seconds; silent decisions took 4.579–7.755 seconds. The report is core/acceptance/group-probe-20261027T181253Z.json. These are actual installed-model replies with fictional accounts and isolated databases, not a passed live-channel conversation. Earlier unnecessary settled-plan comments remain part of the comparison evidence. No further apply is needed for this revision; real group behaviour is the next review.
