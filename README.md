@@ -28,4 +28,4 @@ No model is selected simply because it fits RAM. Candidate benchmarks report com
 
 Deployment and verification: [docs/deployment.md](docs/deployment.md). Actual results and unfinished acceptance checks: [docs/rework-validation.md](docs/rework-validation.md).
 
-The next staged text update adds account-ID-based speaker/reply/mention context, optional contributions to group activities and statements, and locally configured account-specific banter. Its 52 fixture checks pass; real-model group review and live channel testing remain pending. See [group participation](docs/discord-group-participation.md).
+The installed text update adds account-ID-based speaker/reply/mention context, optional consideration of group activities and statements, and locally configured account-specific banter. Its 52 fixture checks pass. Actual-model samples still missed the desired unaddressed banter opportunity and produced a milder tone than requested; a follow-up prompt revision was rejected after another failed review. Live group judgement is not accepted as complete. See [group participation](docs/discord-group-participation.md).

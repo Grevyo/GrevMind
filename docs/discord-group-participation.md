@@ -1,6 +1,6 @@
 # Account-aware group participation
 
-This update is staged, not yet installed. No Discord messages were sent while developing it.
+Code revision c783189b47fe89c8caef3823c6d3e84299010212 is installed. No test messages were posted to Discord by the installer or model reviews.
 
 ## When it may join in
 
@@ -31,5 +31,13 @@ sudo sh /media/SSD-SanDisk/GrevMind/code/rework/install.sh --apply --discord --c
 ```
 
 The standard backup occurs before public-store schema migration or service changes. This builds the updated text adapter and core and adds the read-only preferences mount. The existing voice gateway already supplies account IDs and remains compatible; its additional username label will be built on the next --voice apply. Voice testing is deferred. No new model is downloaded. Live channel testing remains required.
+
+## Actual installation and model review
+
+The owner ran the command on 27 October. Backup grevmind-20261027T132205.882592Z.tar.gz reported restore_integrity=ok, two users and twelve chats. The model remained running, core and text images rebuilt, and the new text gateway connected.
+
+The installed-model fixture review missed the intended banter contribution: join_activity returned silence. George's renamed-account example returned a mild comeback, the copied-nickname example received a useful factual answer, and the personal coordination example correctly stayed silent. These are real model outputs over synthetic accounts, not a passed live three-person group test. Account tracking mechanics pass tests; the model's willingness and requested tone are not accepted as complete.
+
+A follow-up comparison used the existing model through a temporary localhost-only SSH tunnel with temporary state and two requested seeds per scenario. It changed no live settings or production history. The installed wording stayed silent in both activity samples. Revised wording joined once but emitted an invented identity header; its second sample stayed silent. Both left personal coordination alone. The revision was rejected and not deployed. Two samples per case do not establish a population success rate. The tunnel was closed.
 
 Discord's documented user/member/message fields: https://github.com/discord/discord-api-docs/blob/main/developers/resources/user.mdx and https://github.com/discord/discord-api-docs/blob/main/developers/resources/guild.mdx.
