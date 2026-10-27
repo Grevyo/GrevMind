@@ -1,0 +1,12 @@
+{
+  "searxng": {
+    "image": "docker.io/searxng/searxng@sha256:012422f07f314df39a2da8af5b0ba1d816f64186a46fb6591ac4a94272ee0bf1",
+    "tag_at_review": "latest",
+    "index_digest": "sha256:0f48ffe2152f388f5eaede27f96b610449cebfc890d0ad457304475a54ad7b6e"
+  },
+  "python": {
+    "image": "docker.io/library/python@sha256:83f339c1be6340ae1096010fdccf6552ac932d8f410d45d206014916bdf37e48",
+    "tag_at_review": "3.11.14-slim-bookworm",
+    "index_digest": "sha256:65a93d69fa75478d554f4ad27c85c1e69fa184956261b4301ebaf6dbb0a3543d"
+  }
+}
