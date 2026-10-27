@@ -9,8 +9,9 @@ class Engine:
         from faster_whisper import WhisperModel
         from faster_whisper.utils import download_model
         import onnxruntime as ort
+        ort.disable_telemetry_events()
         from kokoro_onnx import Kokoro
-        model=download_model(config['stt_model'],cache_dir=str(self.models/'whisper'),local_files_only=True)
+        model=config.get('stt_path') or download_model(config['stt_model'],cache_dir=str(self.models/'whisper'),local_files_only=True)
         self.whisper=WhisperModel(model,device=config['stt_device'],compute_type=config['stt_compute_type'],
           cpu_threads=config['stt_threads'],num_workers=1,local_files_only=True)
         options=ort.SessionOptions();options.intra_op_num_threads=config['tts_threads'];options.inter_op_num_threads=1
@@ -24,7 +25,7 @@ class Engine:
         with self.stt_lock:
             audio=decode_audio(io.BytesIO(data),sampling_rate=16000)
             if len(audio)>16000*30:raise ValueError('Utterance exceeds 30 seconds')
-            spans=get_speech_timestamps(audio,VadOptions(min_silence_duration_ms=200))
+            spans=get_speech_timestamps(audio,VadOptions(min_silence_duration_ms=200,speech_pad_ms=0))
             if not spans:return {'text':'','vad_end_seconds':None,'processing_seconds':time.monotonic()-start}
             segments,_=self.whisper.transcribe(audio,language='en',vad_filter=True,
               vad_parameters={'min_silence_duration_ms':200},beam_size=1,condition_on_previous_text=False)
@@ -47,6 +48,7 @@ class Engine:
         with self.tts_lock:
             try:
                 audio,rate=self.kokoro.create(text,voice=self.config['tts_voice'],speed=1.0,lang='en-gb')
+                if not len(audio) or rate<=0:raise RuntimeError('No speech audio generated')
                 frame=av.AudioFrame.from_ndarray(np.asarray(audio,dtype=np.float32).reshape(1,-1),format='flt',layout='mono')
                 frame.sample_rate=rate
                 return self.pcm48([frame]),'kokoro'
@@ -56,7 +58,25 @@ class Engine:
                 payload={'model':'tts-1','input':text,'voice':'alloy','response_format':'mp3'}
                 request=urllib.request.Request(url,data=json.dumps(payload).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+key})
                 with urllib.request.urlopen(request,timeout=15) as response:data=response.read(8*1024*1024)
-                with av.open(io.BytesIO(data)) as audio:return self.pcm48(audio.decode(audio=0)),'piper-fallback'
+                with av.open(io.BytesIO(data)) as audio:pcm=self.pcm48(audio.decode(audio=0))
+                if not pcm:raise RuntimeError('Fallback produced no audio')
+                return pcm,'piper-fallback'
+
+    def encode(self,pcm,format):
+        if format=='wav':
+            import wave
+            output=io.BytesIO()
+            with wave.open(output,'wb') as writer:
+                writer.setnchannels(2);writer.setsampwidth(2);writer.setframerate(48000);writer.writeframes(pcm)
+            return output.getvalue(),'audio/wav'
+        import av,numpy as np
+        output=io.BytesIO()
+        with av.open(output,'w',format='mp3') as container:
+            stream=container.add_stream('mp3',rate=48000);stream.layout='stereo';stream.bit_rate=128000
+            frame=av.AudioFrame.from_ndarray(np.frombuffer(pcm,dtype=np.int16).reshape(1,-1),format='s16',layout='stereo');frame.sample_rate=48000
+            for packet in stream.encode(frame):container.mux(packet)
+            for packet in stream.encode(None):container.mux(packet)
+        return output.getvalue(),'audio/mpeg'
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
@@ -72,17 +92,22 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(404,{'error':'Not found'})
     def do_POST(self):
         self.connection.settimeout(30)
-        key=os.environ.get('DISCORD_API_KEY','')
+        key=os.environ.get('TTS_API_KEY' if self.path=='/v1/audio/speech' else 'DISCORD_API_KEY','')
         if len(key)<32 or not hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+key):return self.reply(401,{'error':'Unauthorized'})
         try:
             length=int(self.headers.get('Content-Length','0'))
             if not 0<length<=8*1024*1024:raise ValueError('Request limit')
             body=self.rfile.read(length)
             if self.path=='/transcribe':return self.reply(200,self.server.engine.transcribe(body))
-            if self.path=='/synthesize':
-                payload=json.loads(body);text=payload.get('text')
+            if self.path in ('/synthesize','/v1/audio/speech'):
+                payload=json.loads(body);text=payload.get('input' if self.path=='/v1/audio/speech' else 'text')
                 if not isinstance(text,str) or not 0<len(text)<=4096:raise ValueError('Invalid sentence')
+                format=payload.get('response_format','mp3')
+                if self.path=='/v1/audio/speech' and format not in ('mp3','wav'):raise ValueError('Unsupported speech format')
                 start=time.monotonic();pcm,engine=self.server.engine.synthesize(text)
+                if self.path=='/v1/audio/speech':
+                    encoded,kind=self.server.engine.encode(pcm,format)
+                    return self.reply(200,encoded,kind,{'X-Speech-Engine':engine})
                 return self.reply(200,pcm,'audio/pcm;rate=48000;channels=2;encoding=s16le',
                   {'X-Speech-Engine':engine,'X-Generation-Seconds':round(time.monotonic()-start,4)})
             return self.reply(404,{'error':'Not found'})

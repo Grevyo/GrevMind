@@ -131,6 +131,9 @@ services:
       DISCORD_API_KEY: ${DISCORD_API_KEY:?}
       SPEECH_CONFIG: /config/speech.json
       SPEECH_MODELS: /models
+      TTS_API_KEY: ${PIPER_API_KEY:-}
+      PIPER_API_KEY: ${PIPER_API_KEY:-}
+      PIPER_FALLBACK_URL: http://grevmind-voice-api:8000/v1/audio/speech
       HF_HUB_OFFLINE: "1"
       HF_HOME: /models/huggingface
       XDG_CACHE_HOME: /tmp/cache
@@ -144,6 +147,11 @@ services:
       - type: bind
         source: ${GREVMIND_ROOT:?}/models/speech
         target: /models
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/memory/cache/whisper/models
+        target: /legacy-whisper
         read_only: true
         bind: {create_host_path: false}
     networks: [grevmind]

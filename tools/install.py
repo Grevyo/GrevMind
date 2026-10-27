@@ -10,8 +10,8 @@ def env_read(path):
     return values
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--apply',action='store_true');parser.add_argument('--connect-web',action='store_true');parser.add_argument('--discord',action='store_true');args=parser.parse_args()
-    if (args.connect_web or args.discord) and not args.apply:raise SystemExit('Connection changes require --apply')
+    parser=argparse.ArgumentParser();parser.add_argument('--apply',action='store_true');parser.add_argument('--connect-web',action='store_true');parser.add_argument('--discord',action='store_true');parser.add_argument('--voice',action='store_true');args=parser.parse_args()
+    if (args.connect_web or args.discord or args.voice) and not args.apply:raise SystemExit('Connection changes require --apply')
     source=pathlib.Path(__file__).resolve().parents[1];base=pathlib.Path('/media/SSD-SanDisk/GrevMind')
     if not os.path.ismount(base.parent):raise SystemExit('STOP: SSD is not mounted')
     if source!=base/'code/rework':raise SystemExit('Stage the checked-out source at '+str(base/'code/rework'))
@@ -37,6 +37,18 @@ def main():
         output,error=check.communicate()
         if check.returncode:raise SystemExit('STOP: Docker access required in this terminal; run installer with sudo')
     envfile=source/'.env';values=env_read(envfile)
+    if args.voice:
+        speech=json.loads((source/'config/speech.json').read_text())
+        if speech.get('selected') is not True:raise SystemExit('STOP: speech profile has not been measured/selected')
+        for name in ('kokoro-v1.0.onnx','voices-v1.0.bin'):
+            if not (base/'models/speech/kokoro'/name).is_file():raise SystemExit('STOP: cached speech asset missing')
+        path=pathlib.PurePosixPath(speech['stt_path'])
+        if not path.is_relative_to('/legacy-whisper'):raise SystemExit('STOP: unexpected speech cache path')
+        if not (base/'memory/cache/whisper/models'/path.relative_to('/legacy-whisper')/'model.bin').is_file():
+            raise SystemExit('STOP: existing English transcriber missing')
+        if not values.get('PIPER_API_KEY'):
+            values['PIPER_API_KEY']=env_read(base/'config/voice-api.env').get('TTS_API_KEY','')
+        if len(values['PIPER_API_KEY'])<32:raise SystemExit('STOP: existing local speech key unavailable; Piper fallback cannot be configured')
     if not args.apply:
         print('Preflight passed. No files or services changed. --apply backs up data, then applies only the core service.')
         return
@@ -92,11 +104,24 @@ def main():
             if was_running:subprocess.run(['docker','start','grevmind-discord'],check=True)
             raise RuntimeError('Discord migration failed; previous running bot restored') from None
         print('PASS: new shared-core Discord text gateway connected. No test messages were sent.',flush=True)
+    if args.voice:
+        profile=compose+['--profile','voice']
+        subprocess.run(profile+['build','speech','voice'],check=True,env=environment)
+        subprocess.run(profile+['up','-d','--pull','never','speech','voice'],check=True,env=environment)
+        for _ in range(40):
+            ready=True
+            for name in ('grevmind-speech','grevmind-discord-voice'):
+                check=subprocess.run(['docker','inspect','-f','{{.State.Health.Status}}',name],capture_output=True,text=True)
+                ready=ready and check.returncode==0 and check.stdout.strip()=='healthy'
+            if ready:break
+            time.sleep(3)
+        else:raise SystemExit('STOP: voice profile is not ready; text services remain available. Inspect its rotated logs.')
+        print('PASS: Lewis speech service and official Discord voice gateway ready. /join and /leave registered; no call joined automatically. Live invitation, interruption and latency tests are still required.',flush=True)
     if args.connect_web and args.discord:
         for old in ('grevmind-main-cpu','grevmind-router','grevmind-agent','grevmind-ollama'):
             checked=subprocess.run(['docker','inspect','-f','{{.State.Running}}',old],capture_output=True,text=True)
             if checked.returncode==0 and checked.stdout.strip()=='true':subprocess.run(['docker','stop',old],check=True)
         print('Unused old GrevMind model/router/agent services stopped. Saved models, memories and rollback sources remain.',flush=True)
-    print('Core applied. Voice remains a separately measured profile. Installer idempotency and live group/voice acceptance still need verification.',flush=True)
+    print('Deployment applied. Installer idempotency and live group/voice acceptance still need verification.',flush=True)
 
 if __name__=='__main__':main()

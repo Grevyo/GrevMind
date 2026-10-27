@@ -51,6 +51,8 @@ class CoreTests(unittest.TestCase):
     def test_voice_omits_footer(self):
         content=''.join(self.core.respond([{'role':'user','content':'Hi'}],source='discord-voice',voice=True))
         self.assertNotIn('grevmind:meta',content)
+        self.assertIn('transcribed speech from a joined Discord voice call',self.model.received[0]['content'])
+        self.assertIn('fixture-30b',self.model.received[0]['content'])
     def test_old_turns_are_summarized_only_after_context_limit(self):
         class LongConversation(FakeModel):
             def __init__(self):super().__init__();self.summary_inputs=[]

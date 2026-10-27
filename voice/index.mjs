@@ -47,6 +47,7 @@ function wav(pcm) {
   return result;
 }
 function playback(state, pcm, signal, onStart) {
+  if (!pcm.length || pcm.length % 4) return Promise.reject(new Error('InvalidSpeechPCM'));
   return new Promise((resolve, reject) => {
     const cleanup = () => { state.player.off(AudioPlayerStatus.Playing, start); state.player.off(AudioPlayerStatus.Idle, done); state.player.off('error', fail); signal.removeEventListener('abort', cancel); };
     const start = () => { onStart(); };

@@ -88,8 +88,10 @@ class Core:
         if mode=='deep' and not self.settings['supports_thinking']:
             reason+='; installed candidate has no thinking toggle'
         system=self.soul
+        system+='\nApplication-confirmed underlying model: '+self.settings['model']+'. Normal and deep are thinking modes of this same model.'
         if source.startswith('discord'):
             system+='\nThis is a shared Discord conversation. Speaker names denote different people. There is no private owner profile in this conversation.'
+            if voice:system+='\nThe latest input is transcribed speech from a joined Discord voice call. The adapter speaks your answer aloud. You receive no video or screen stream.'
             if optional:
                 system+='\nYou have not been directly addressed. Contribute only if you have something useful and relevant to add to the latest open group question. If it is between other people, already answered, merely social chatter, or needs live information you cannot check, output exactly [SILENCE]. Do not announce that you are staying silent.'
         elif profile:
