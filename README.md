@@ -4,7 +4,7 @@ Local conversation across Open WebUI and Discord, with one shared personality, h
 
 ## Rework status
 
-Gemma 4 26B-A4B now serves Open WebUI and Discord text through the shared core, after three measured MoE comparisons and a ten-turn replay using the approved style examples. The user accepted approximately 3.3-second warm starts on 27 October. The previous small-model/router services are stopped, with saved data and rollback sources preserved. Coding edge-case, actual browser conversation, live group and voice acceptance remain open. Historical implementations and one-off scripts are in archive/.
+Gemma 4 26B-A4B now serves Open WebUI and Discord text through the shared core. An actual ten-turn WebUI conversation completed, and the owner confirmed audible Discord voice replies using Lewis. The user accepted approximately 3.3-second warm text starts on 27 October. Actual voice starts measured 10.7–23.7 seconds and still need improvement; interruption, group behaviour and coding edge-case acceptance remain open. The previous small-model/router services are stopped, with saved data and rollback sources preserved. Historical implementations and one-off scripts are in archive/.
 
 Step 1 inspection on 26 October 2026 found an i5-8500 (six cores), 125 GiB RAM, a Quadro P2000 (5 GiB) and Quadro K2200 (4 GiB). Both GPUs were detected and idle. The SanDisk volume was mounted with 799 GB free. The existing Discord bot depended on a stopped app-store Ollama endpoint and reported a connection error. Several unrelated applications were already stopped; their causes have not been established.
 

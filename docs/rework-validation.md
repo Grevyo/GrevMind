@@ -55,14 +55,28 @@ Qwen3.6 initially exhausted all 4096 tokens in reasoning after 303.725 s with no
 
 See [speech measurements](speech-measurements.md) for actual British studio speech, Lewis, F5 and component HTTP results. Voice source/build readiness does not establish audible Discord calls or encryption operation.
 
-- Python fixture suite: `python -m unittest discover -s tests -q`, 34 passed in 4.674 s. Coverage includes history, owner/adapter isolation, public decisions, incomplete streams, delivery history and supported WebUI API rollback. Providers are fixtures.
+- Python fixture suite: `python -m unittest discover -s tests -q`, 40 passed in 6.384 s. Coverage includes history, owner/adapter isolation, public decisions, incomplete streams, delivery history, supported WebUI API rollback, optional reply streaming before completion, visible web-footer cleanup and separate speech-key authentication. Providers are fixtures.
 - Node: `node --test voice/test_pipeline.mjs`, six offline tests passed in 88.452 ms. Early sentence delivery, interruption, SSE framing and incomplete-stream handling are covered.
-- The first live installer validated Compose and built the chat/model/text images. New voice image builds remain pending privileged execution. Local YAML parsing is not Docker validation of the new speech profile.
+- The live installers validated Compose and built the chat/model/text and optional speech/voice images. Both speech and voice processes are running, and Discord registered the two commands. Later source corrections are explicitly staged until rebuilt.
 - Backup integrity was checked by the installer before migration. No direct WebUI SQL writes. Docker-managed image layers/logs stay on the existing NVMe Docker root; application data/assets remain on SanDisk.
 
 ## Outstanding live acceptance
 
-Actual ten-turn WebUI browser conversation; correct complete deep coding answer; three-person Discord text conversation; invite/receive/decrypt/speak in a real Discord voice call; interruption and quiet behaviour; two-person unrelated conversation remaining silent; same-style cross-surface answers; full installer rerun preserving service IDs; unrelated app workflows and sustained idle CPU check. None is marked passed from unit tests or synthetic speakers.
+Correct complete deep coding answer; three-person Discord text conversation; voice interruption and quiet behaviour; two-person unrelated conversation remaining silent; same-style cross-surface answers; full installer rerun preserving service IDs; unrelated app workflows and sustained idle CPU check. None is marked passed from unit tests or synthetic speakers.
+
+## Actual browser and first audible call, 27 October at about 08:00 UTC
+
+The owner signed in to the browser and ran the optional voice installer. Its build finished; speech.server and the Node voice gateway are running. An authenticated read of the Discord application API returned registered commands join and leave, without posting any test messages. The owner invited the bot and confirmed an audible reply. The routing ledger records the real discord-voice request as complete, 21.526 seconds, 948 prompt tokens and 11 completion tokens. This is model-request completion time, not end-of-speech to first audible audio. WebUI traffic overlapped, so isolated warm voice timing and interruption tests are still pending.
+
+The actual WebUI browser ran all ten synthetic conversation turns. Correction, short banter, explanation, topic change, spanner/bin callback, drip-only callback six turns after the correction, and refusal to invent age/job/medical facts all worked. Full transcript and screenshot were saved to the user's outputs directory. Opening banter implies a shared experience of the dripping sound that was not supplied; the transcript is provided for the owner's style judgement rather than labelled perfect.
+
+The first browser request failed in 0.0015 seconds while the installer restarted the model. A fresh conversation then completed all ten turns. That failed attempt is retained in the report. The run is a real front-end quality check, not an isolated latency benchmark: builds and a voice request overlapped it.
+
+The browser visibly rendered the internal HTML comment markers around model footers. Source now renders a plain Markdown model footer for web only, and strips that metadata when history returns. Discord's internal delivery framing and footer-free voice remain unchanged. Regression tests pass; the source correction requires a core rebuild before the browser display can be re-verified.
+
+The owner supplied actual voice logs: received-VAD-end to player-start was 23.742, 16.606 and 10.706 seconds. Warm transcription was 0.804–0.918 seconds; the first STT invocation took 4.261 seconds. No interruption was recorded for those three completed replies. These miss the original 2.5-second target substantially.
+
+Two causes are evidenced: the optional 'consider' path buffered the whole reply (21.525 s to expose its first content), and the recognizer transcribed one addressed greeting as 'Graph Mind', which was marked silent. New source streams optional replies as soon as they differ from the silence control marker and supplies GrevMind as a supported recognizer hotword. Both require deployment and a fresh call to measure effects. No post-fix speed or name-accuracy improvement is claimed yet. The direct voice case still took 6.715 seconds to first model content even without an optional buffer, so this correction alone does not establish the target.
 
 ## Primary sources used
 
