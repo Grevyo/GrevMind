@@ -2,9 +2,10 @@
 import re
 
 META=re.compile(r'\n*<!-- grevmind:meta -->.*?<!-- /grevmind:meta -->\s*$',re.S)
+WEB_META=re.compile(r'\n\n---\n\*Model: [^\n]+ · (?:fast|deep) · [^\n]*\*\s*$')
 
 def clean(text):
-    return META.sub('',text).rstrip()
+    return WEB_META.sub('',META.sub('',text)).rstrip()
 
 def turns(messages):
     if not isinstance(messages,list) or not messages:raise ValueError('Conversation turns are required')
@@ -37,6 +38,7 @@ def override(messages):
     if not updated[-1]['content'].strip():raise ValueError('Write a message after the route command')
     return match[1].lower(),updated
 
-def footer(model,mode,reason):
+def footer(model,mode,reason,web=False):
     safe=lambda s:re.sub(r'[\r\n<>]',' ',str(s))[:180]
+    if web:return '\n\n---\n*Model: '+safe(model)+' · '+safe(mode)+' · '+safe(reason)+'*'
     return '\n\n<!-- grevmind:meta -->\n— '+safe(model)+' · '+safe(mode)+' · '+safe(reason)+'\n<!-- /grevmind:meta -->'

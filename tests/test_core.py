@@ -53,6 +53,31 @@ class CoreTests(unittest.TestCase):
         self.assertNotIn('grevmind:meta',content)
         self.assertIn('transcribed speech from a joined Discord voice call',self.model.received[0]['content'])
         self.assertIn('fixture-30b',self.model.received[0]['content'])
+    def test_web_footer_renders_without_internal_markers_and_cleans_on_followup(self):
+        answer=''.join(self.core.respond([{'role':'user','content':'Hello'}]))
+        self.assertIn('\n---\n*Model: fixture-30b · fast',answer)
+        self.assertNotIn('<!--',answer)
+        list(self.core.respond([{'role':'user','content':'Hello'},{'role':'assistant','content':answer},{'role':'user','content':'Continue'}]))
+        self.assertEqual(self.model.received[-2]['content'],'A proper answer. Another sentence.')
+    def test_optional_reply_streams_before_provider_finishes(self):
+        class Streaming(FakeModel):
+            completed=False
+            def stream(self,*args,**kwargs):
+                yield 'Useful first sentence. '
+                self.completed=True
+                yield 'Then another.'
+        model=Streaming();self.core.client=model
+        output=self.core.respond([{'role':'user','content':'Anyone know how this works?'}],source='discord-voice',voice=True,optional=True)
+        self.assertEqual(next(output),'Useful first sentence. ')
+        self.assertFalse(model.completed)
+        self.assertEqual(''.join(output),'Then another.')
+    def test_optional_split_silence_never_reaches_the_listener(self):
+        class Silent(FakeModel):
+            def stream(self,*args,**kwargs):
+                yield '  [SI';yield 'LENCE]';yield ' '
+        self.core.client=Silent()
+        self.assertEqual(''.join(self.core.respond([{'role':'user','content':'A question between friends?'}],source='discord-voice',voice=True,optional=True)),'')
+        with self.core.db() as db:self.assertEqual(db.execute('SELECT status FROM routing').fetchone()[0],'silent')
     def test_old_turns_are_summarized_only_after_context_limit(self):
         class LongConversation(FakeModel):
             def __init__(self):super().__init__();self.summary_inputs=[]

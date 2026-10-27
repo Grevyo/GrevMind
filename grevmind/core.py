@@ -109,14 +109,21 @@ class Core:
             if count+reserve>self.settings['context_tokens']:
                 status='context_limit'
                 yield 'This conversation exceeds the current model’s context window. I haven’t silently removed earlier messages. Start a new chat or provide a shorter document.'
-                if not voice:yield footer(self.settings['model'],mode,'Context window exceeded; no generation')
+                if not voice:yield footer(self.settings['model'],mode,'Context window exceeded; no generation',web=source=='web')
                 return
             generated=self.client.stream(prepared,self.settings,deep=mode=='deep' and self.settings['supports_thinking'],usage=usage)
-            if optional:
-                buffered=list(generated)
-                if ''.join(buffered).strip()=='[SILENCE]':status='silent';generated=[]
-                else:generated=buffered
+            decision_prefix=''
             for text in generated:
+                if optional and first is None:
+                    decision_prefix+=text
+                    candidate=decision_prefix.lstrip()
+                    if candidate.startswith('[SILENCE]'):
+                        status='silent'
+                        close=getattr(generated,'close',None)
+                        if close:close()
+                        break
+                    if '[SILENCE]'.startswith(candidate):continue
+                    text=decision_prefix;decision_prefix=''
                 if first is None:first=time.monotonic()-started
                 yield text
             usage['prompt_tokens']=usage.get('prompt_tokens',0)+summary_in
@@ -140,4 +147,4 @@ class Core:
             print(json.dumps({'request':identifier,'event_id':event_id,'source':source,'mode':mode,'reason':reason,'model':self.settings['model'],
                 'tokens_in':usage.get('prompt_tokens',0),'tokens_out':usage.get('completion_tokens',0),
                 'latency':round(time.monotonic()-started,3),'status':status}),flush=True)
-        if not voice and status!='silent':yield footer(self.settings['model'],mode,reason)
+        if not voice and status!='silent':yield footer(self.settings['model'],mode,reason,web=source=='web')
