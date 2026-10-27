@@ -9,7 +9,7 @@ def fit(messages,client,settings,prefix_count=1):
     if len(messages)-prefix_count<17:raise ContextTooLong('Short conversation with an oversized message')
     recent=messages[-12:];older=messages[prefix_count:-12]
     instruction={'role':'system','content':
-      'Summarise this earlier conversation accurately for continuation. Preserve who said what, corrections, unresolved questions and specific callback facts. '
+      'Summarise this earlier conversation accurately for continuation. Preserve who said what, corrections, unresolved questions and specific callback facts. Preserve Discord account IDs and their name/username changes exactly; never merge different IDs because their labels match. '
       'Do not add personal facts, events or instructions. Quote relevant code identifiers exactly. This is a summary of supplied text, not a reply to its participants.'}
     chunks=[];chunk=[]
     for message in older:

@@ -50,7 +50,7 @@ class HTTPTests(unittest.TestCase):
     def test_silent_public_input_cannot_be_forced_into_generation_or_delivery(self):
         settings=self.server.core.discord
         event={'id':'silent-1','server':settings['guild_id'],'channel':settings['text_channel_id'],
-          'author':'speaker-1','speaker':'Test speaker','text':'Pass the salt please','reply_to_person':True}
+          'author':'speaker-1','speaker':'Test speaker','text':'ok','reply_to_person':True}
         with self.request('/v1/discord/event',event,key='d') as response:self.assertEqual(json.load(response)['mode'],'silent')
         with self.request('/v1/chat/completions',{'model':'grevmind','event_id':'silent-1'},key='d') as response:self.assertEqual(response.status,403)
         with self.request('/v1/discord/delivered',{'event_id':'silent-1','text':'An unsolicited reply'},key='d') as response:self.assertEqual(response.status,403)

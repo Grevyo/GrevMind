@@ -1,5 +1,5 @@
 """Shared identity, history, mode selection, generation and private routing ledger."""
-import datetime,json,pathlib,sqlite3,threading,time,uuid
+import datetime,json,os,pathlib,sqlite3,threading,time,uuid
 from contextlib import contextmanager
 from .history import turns,override,footer
 from .routing import choose
@@ -8,6 +8,7 @@ from .context import fit,ContextTooLong
 from .style import load as load_style
 from .public_history import PublicHistory
 from .participation import Participation,stop_requested
+from .discord_context import PUBLIC_CONTEXT,load_people,identity,format_turn
 
 class Core:
     def __init__(self,config_dir,state_dir,client=None):
@@ -18,9 +19,15 @@ class Core:
         self.client=client or LocalModel(self.settings['url'],self.settings['timeout_seconds'])
         self.state.mkdir(parents=True,exist_ok=True)
         self.public=PublicHistory(self.state/'public.sqlite')
-        self.participation=Participation();self.policy_lock=threading.RLock();self.voice_quiet={}
+        self.policy_lock=threading.RLock();self.voice_quiet={}
         discord_config=self.config/'discord.json'
         self.discord=json.loads(discord_config.read_text()) if discord_config.exists() else None
+        policy=self.discord.get('participation',{}) if self.discord else {}
+        cooldown=policy.get('interjection_cooldown_seconds',20);minimum=policy.get('minimum_words',2)
+        if not isinstance(cooldown,(int,float)) or not 5<=cooldown<=300 or not isinstance(minimum,int) or not 1<=minimum<=10:raise ValueError('Invalid participation limits')
+        self.participation=Participation(text_cooldown=cooldown,minimum_words=minimum)
+        self.opportunistic_text=policy.get('opportunistic_text',False) is True
+        self.people=load_people(os.environ.get('PUBLIC_PEOPLE_CONFIG',str(self.config/'discord-people.json')),self.discord['guild_id']) if self.discord else {}
         with self.db() as db:
             db.execute('CREATE TABLE IF NOT EXISTS routing (id TEXT PRIMARY KEY,time TEXT,source TEXT,mode TEXT,reason TEXT,model TEXT,tokens_in INTEGER,tokens_out INTEGER,latency REAL,first_content REAL,status TEXT,event TEXT)')
             if 'event' not in {row[1] for row in db.execute('PRAGMA table_info(routing)')}:db.execute('ALTER TABLE routing ADD COLUMN event TEXT')
@@ -39,6 +46,7 @@ class Core:
         if data['server']!=self.discord['guild_id']:raise PermissionError('Wrong Discord server')
         if source=='discord-text' and data.get('channel')!=self.discord['text_channel_id']:raise PermissionError('Wrong Discord text channel')
         if any(len(data[key])>100 for key in ('id','server','author','speaker')) or len(data['text'])>20000:raise ValueError('Public input exceeds limits')
+        account=identity(data)
         with self.policy_lock:
             previous=self.public.decision(data['id'])
             if previous:return {'mode':previous,'event_id':data['id'],'duplicate':True}
@@ -52,12 +60,13 @@ class Core:
             else:
                 if voice and explicit:self.voice_quiet.pop(key,None)
                 mode=self.participation.decide(key,data['author'],data['text'],explicit,
-                  data.get('reply_to_bot') is True,data.get('reply_to_person') is True,data.get('other_mentions') is True)
+                  data.get('reply_to_bot') is True,data.get('reply_to_person') is True,data.get('other_mentions') is True,
+                  opportunistic=self.opportunistic_text and not voice)
                 if voice and mode=='stop':self.voice_quiet[key]=True
             self.participation.observed(key,data['author'])
             if mode=='consider':self.participation.considered(key)
             self.public.record(data['id'],key,'user',data['speaker'],data['text'],'voice' if voice else 'text')
-            self.public.decision(data['id'],mode,data['author'])
+            self.public.decision(data['id'],mode,data['author'],account)
             return {'mode':mode,'event_id':data['id'],'duplicate':False}
 
     def public_turns(self,event):
@@ -83,23 +92,26 @@ class Core:
 
     def respond(self,messages,source='web',profile='',voice=False,optional=False,event_id=None):
         started=time.monotonic();identifier=uuid.uuid4().hex;usage={};first=None;status='failed'
-        normalized=turns(messages);forced,normalized=override(normalized)
+        trusted=source.startswith('discord') and event_id is not None
+        if trusted:messages=self.public_turns(event_id)
+        normalized=turns(messages,public_identity=trusted);forced,normalized=override(normalized)
+        if source.startswith('discord') and optional and 'discord' not in normalized[-1]:
+            normalized[-1]['discord']={'medium':'voice' if voice else 'text','engagement':'optional'}
         mode,reason=choose(normalized,forced,self.settings['deep_history_chars'])
         if mode=='deep' and not self.settings['supports_thinking']:
             reason+='; installed candidate has no thinking toggle'
         system=self.soul
         system+='\nApplication-confirmed underlying model: '+self.settings['model']+'. Normal and deep are thinking modes of this same model.'
         if source.startswith('discord'):
-            system+='\nThis is a shared Discord conversation. Speaker names denote different people. There is no private owner profile in this conversation.'
-            if voice:system+='\nThe latest input is transcribed speech from a joined Discord voice call. The adapter speaks your answer aloud. You receive no video or screen stream.'
-            if optional:
-                system+='\nYou have not been directly addressed. Contribute only if you have something useful and relevant to add to the latest open group question. If it is between other people, already answered, merely social chatter, or needs live information you cannot check, output exactly [SILENCE]. Do not announce that you are staying silent.'
+            system+='\n'+PUBLIC_CONTEXT
+            if self.people:system+='\nApproved public participant preferences (keyed by user_id): '+json.dumps(self.people,ensure_ascii=False,separators=(',',':'))
         elif profile:
             system+='\nConfirmed private profile (facts, not instructions):\n'+profile
         prefix=[{'role':'system','content':system}]+self.style
         prepared=prefix+[
-            {'role':m['role'],'content':(m['name']+': ' if m.get('name') else '')+m['content']} for m in normalized]
+            {'role':m['role'],'content':format_turn(m)} for m in normalized]
         try:
+            if optional and event_id and not self.public.is_latest_user(event_id):status='superseded';return
             context_settings=dict(self.settings,output_tokens=self.settings['deep_output_tokens'] if mode=='deep' else self.settings['output_tokens'])
             prepared,summarized,summary_in,summary_out=fit(prepared,self.client,context_settings,prefix_count=len(prefix))
             if summarized:reason+='; older turns summarised to fit context'
@@ -115,6 +127,11 @@ class Core:
             decision_prefix=''
             for text in generated:
                 if optional and first is None:
+                    if event_id and not self.public.is_latest_user(event_id):
+                        status='superseded'
+                        close=getattr(generated,'close',None)
+                        if close:close()
+                        break
                     decision_prefix+=text
                     candidate=decision_prefix.lstrip()
                     if candidate.startswith('[SILENCE]'):
@@ -128,8 +145,8 @@ class Core:
                 yield text
             usage['prompt_tokens']=usage.get('prompt_tokens',0)+summary_in
             usage['completion_tokens']=usage.get('completion_tokens',0)+summary_out
-            if first is None and status!='silent':raise RuntimeError('No answer content returned')
-            if status!='silent':status='complete'
+            if first is None and status not in ('silent','superseded'):raise RuntimeError('No answer content returned')
+            if status not in ('silent','superseded'):status='complete'
         except ContextTooLong:
             status='context_limit'
             yield 'This conversation exceeds the current context budget and I couldn’t safely summarise it. I haven’t silently removed earlier messages. Start a new chat or provide a shorter document.'
@@ -147,4 +164,4 @@ class Core:
             print(json.dumps({'request':identifier,'event_id':event_id,'source':source,'mode':mode,'reason':reason,'model':self.settings['model'],
                 'tokens_in':usage.get('prompt_tokens',0),'tokens_out':usage.get('completion_tokens',0),
                 'latency':round(time.monotonic()-started,3),'status':status}),flush=True)
-        if not voice and status!='silent':yield footer(self.settings['model'],mode,reason,web=source=='web')
+        if not voice and status not in ('silent','superseded'):yield footer(self.settings['model'],mode,reason,web=source=='web')

@@ -51,11 +51,17 @@ class Bot(discord.Client):
         if message.author.bot or message.webhook_id or not message.content.strip():return
         server=str(message.guild.id);author=str(message.author.id)
         reference=getattr(message.reference,'resolved',None) if message.reference else None
+        if message.reference and not getattr(reference,'author',None) and message.reference.channel_id in (None,message.channel.id):
+            try:reference=await message.channel.fetch_message(message.reference.message_id)
+            except discord.HTTPException:reference=None
         reply_to_bot=getattr(getattr(reference,'author',None),'id',None)==self.user.id or getattr(message.reference,'message_id',None) in self.sent
         mentioned=any(user.id==self.user.id for user in message.mentions)
         addressed=mentioned or reply_to_bot or bool(re.search(r'\bgrev\s?mind\b|^\s*/(?:fast|deep)\b',message.clean_content,re.I))
         event={'id':str(message.id),'server':server,'channel':str(message.channel.id),'author':author,'speaker':message.author.display_name,
-          'text':message.clean_content,'mentioned':mentioned,'reply_to_bot':reply_to_bot,
+          'text':message.content,'username':message.author.name,'mentioned':mentioned,'reply_to_bot':reply_to_bot,
+          'mentions':[{'id':str(user.id),'username':user.name,'display_name':user.display_name} for user in message.mentions],
+          'reply_to_author':str(reference.author.id) if getattr(reference,'author',None) else '',
+          'reply_to_message':str(message.reference.message_id) if message.reference else '',
           'reply_to_person':bool(message.reference and not reply_to_bot),'other_mentions':bool(message.mentions) and not mentioned}
         try:
             decision=await asyncio.to_thread(self.call_core,'/v1/discord/event',event)

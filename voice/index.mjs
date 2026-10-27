@@ -99,7 +99,7 @@ async function utterance(state, userId, member, buffers, firstFrameAt, interrupt
   if (!transcript.text?.trim() || state.closed) return;
   const eventId = 'voice:' + randomUUID();
   const decision = await json(core, '/v1/discord/event', { id: eventId, server: state.guild.id, author: userId,
-    speaker: member.displayName, text: transcript.text, interrupting_bot: interruptedBot });
+    speaker: member.displayName, username: member.user.username, text: transcript.text, interrupting_bot: interruptedBot });
   log({ event: 'transcribed', event_id: eventId, stt_seconds: transcript.processing_seconds, mode: decision.mode });
   if (decision.mode === 'stop') { state.turn?.interrupt(); state.player.stop(true); return; }
   if (!['direct', 'consider'].includes(decision.mode) || epoch !== state.epoch || state.closed) return;

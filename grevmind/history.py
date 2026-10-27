@@ -7,7 +7,7 @@ WEB_META=re.compile(r'\n\n---\n\*Model: [^\n]+ · (?:fast|deep) · [^\n]*\*\s*$'
 def clean(text):
     return WEB_META.sub('',META.sub('',text)).rstrip()
 
-def turns(messages):
+def turns(messages,public_identity=False):
     if not isinstance(messages,list) or not messages:raise ValueError('Conversation turns are required')
     result=[]
     for message in messages:
@@ -26,6 +26,7 @@ def turns(messages):
         if content:
             turn={'role':role,'content':content}
             if name and role=='user':turn['name']=str(name)[:100]
+            if public_identity and isinstance(message.get('discord'),dict):turn['discord']=message['discord']
             result.append(turn)
     if not result or result[-1]['role']!='user':raise ValueError('The last turn must be a user message')
     return result
