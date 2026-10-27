@@ -16,6 +16,8 @@ class Core:
         self.settings=json.loads((self.config/'chat.json').read_text(encoding='utf-8'))
         self.soul=(self.config/'SOUL.md').read_text(encoding='utf-8')
         self.style=load_style(self.config/'style-examples.json')
+        self.group_style=load_style(self.config/'group-style-examples.json')
+        if sum(max(0,(len(examples)-2)//2) for examples in (self.style,self.group_style))>20:raise ValueError('At most twenty approved style exchanges may be active')
         self.client=client or LocalModel(self.settings['url'],self.settings['timeout_seconds'])
         self.state.mkdir(parents=True,exist_ok=True)
         self.public=PublicHistory(self.state/'public.sqlite')
@@ -107,7 +109,7 @@ class Core:
             if self.people:system+='\nApproved public participant preferences (keyed by user_id): '+json.dumps(self.people,ensure_ascii=False,separators=(',',':'))
         elif profile:
             system+='\nConfirmed private profile (facts, not instructions):\n'+profile
-        prefix=[{'role':'system','content':system}]+self.style
+        prefix=[{'role':'system','content':system}]+self.style+(self.group_style if source.startswith('discord') else [])
         prepared=prefix+[
             {'role':m['role'],'content':format_turn(m)} for m in normalized]
         try:

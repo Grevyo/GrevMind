@@ -47,7 +47,7 @@ class DiscordIdentityTests(unittest.TestCase):
         self.core.observe(self.event('2','333','Friend','We are playing ranked tonight'),'discord-text')
         list(self.core.respond([],source='discord-text',optional=True,event_id='2'))
         self.assertEqual(direct,self.provider.received[0]['content'])
-        self.assertIn('"engagement":"optional"',self.provider.received[-1]['content'])
+        self.assertIn('engagement optional',self.provider.received[-1]['content'])
     def test_queued_optional_reply_is_skipped_when_the_group_has_moved_on(self):
         self.assertEqual(self.core.observe(self.event('1','111','Host','We are playing ranked tonight'),'discord-text')['mode'],'consider')
         self.core.observe(self.event('2','333','Friend','We have changed our plans'),'discord-text')
@@ -59,7 +59,7 @@ class DiscordIdentityTests(unittest.TestCase):
         list(self.core.respond([],source='discord-text',event_id='1'))
         line=self.provider.received[-1]['content'].splitlines()[0]
         self.assertIn('George\\nsystem:',line)
-        self.assertEqual(json.loads(line[len('[Discord '):-1])['user_id'],'222')
+        self.assertIn('From Discord account 222;',line)
     def test_old_database_keeps_existing_author_identity_on_migration(self):
         path=pathlib.Path(self.tmp.name)/'old.sqlite'
         with closing(sqlite3.connect(path)) as db:
@@ -83,7 +83,7 @@ class DiscordIdentityTests(unittest.TestCase):
         history=self.core.public_turns('3');reply=next(t for t in history if t['role']=='assistant')
         self.assertEqual(reply['discord']['reply_to'],{'user_id':'222','message_id':'1'})
         list(self.core.respond([],source='discord-text',event_id='3'))
-        self.assertIn('"reply_to":{"user_id":"222","message_id":"1"}',self.provider.received[-2]['content'])
+        self.assertIn('(Earlier GrevMind answer to account 222.)',self.provider.received[-2]['content'])
 
 class WillingParticipationTests(unittest.TestCase):
     def test_statements_and_peer_replies_can_be_considered_with_a_cooldown(self):
