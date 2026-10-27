@@ -1,0 +1,23 @@
+# Optional CPU-only inference comparison. The core and Kokoro never import these.
+torch==2.6.0+cpu
+torchaudio==2.6.0+cpu
+x-transformers==1.44.6
+accelerate==1.6.0
+ema-pytorch==0.7.7
+cached-path==1.6.7
+hydra-core==1.3.2
+librosa==0.10.2.post1
+matplotlib==3.10.1
+pydub==0.25.1
+pypinyin==0.53.0
+rjieba==0.2.2
+safetensors==0.5.3
+soundfile==0.13.1
+numpy==2.2.6
+datasets==3.3.2
+pyarrow==19.0.1
+torchdiffeq==0.2.5
+transformers==4.49.0
+vocos==0.1.0
+wandb==0.19.7
+tqdm==4.70.1
