@@ -52,6 +52,7 @@ services:
       PRIMARY_USER_ID: ${PRIMARY_USER_ID:-}
       CONFIG_DIR: /config
       STATE_DIR: /state
+      PUBLIC_PEOPLE_CONFIG: /public-people.json
     ports: ["127.0.0.1:18884:8000"]
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
@@ -67,6 +68,11 @@ services:
       - type: bind
         source: ${GREVMIND_ROOT:?}/config/private
         target: /private
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/config/discord-people.json
+        target: /public-people.json
         read_only: true
         bind: {create_host_path: false}
     networks: [grevmind]

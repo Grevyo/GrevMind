@@ -16,6 +16,7 @@ runtime/
 discord/
 config/*private*
 config/discord-bot.json
+config/discord-people.json
 config/web-profile.md
 config/examples.approved.json
 *.partial

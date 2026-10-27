@@ -12,4 +12,5 @@ discord
 **/node_modules
 config/*private*
 config/discord-bot.json
+config/discord-people.json
 config/web-profile.md

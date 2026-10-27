@@ -10,8 +10,8 @@ def env_read(path):
     return values
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--apply',action='store_true');parser.add_argument('--connect-web',action='store_true');parser.add_argument('--discord',action='store_true');parser.add_argument('--voice',action='store_true');args=parser.parse_args()
-    if (args.connect_web or args.discord or args.voice) and not args.apply:raise SystemExit('Connection changes require --apply')
+    parser=argparse.ArgumentParser();parser.add_argument('--apply',action='store_true');parser.add_argument('--connect-web',action='store_true');parser.add_argument('--discord',action='store_true');parser.add_argument('--voice',action='store_true');parser.add_argument('--check-group',action='store_true');args=parser.parse_args()
+    if (args.connect_web or args.discord or args.voice or args.check_group) and not args.apply:raise SystemExit('Connection changes and group probes require --apply')
     source=pathlib.Path(__file__).resolve().parents[1];base=pathlib.Path('/media/SSD-SanDisk/GrevMind')
     if not os.path.ismount(base.parent):raise SystemExit('STOP: SSD is not mounted')
     if source!=base/'code/rework':raise SystemExit('Stage the checked-out source at '+str(base/'code/rework'))
@@ -37,6 +37,11 @@ def main():
         output,error=check.communicate()
         if check.returncode:raise SystemExit('STOP: Docker access required in this terminal; run installer with sudo')
     envfile=source/'.env';values=env_read(envfile)
+    sys.path.insert(0,str(source))
+    from grevmind.discord_context import load_people
+    people=base/'config/discord-people.json'
+    guild=json.loads((source/'config/discord.json').read_text())['guild_id']
+    if people.exists():load_people(people,guild)
     if args.voice:
         speech=json.loads((source/'config/speech.json').read_text())
         if speech.get('selected') is not True:raise SystemExit('STOP: speech profile has not been measured/selected')
@@ -55,6 +60,9 @@ def main():
     # Validation above must finish before creating state/config or changing a service.
     subprocess.run([sys.executable,str(source/'tools/backup.py')],check=True)
     os.umask(0o077)
+    if not people.exists():
+        people.write_text(json.dumps({'guild_id':guild,'participants':{}},indent=2)+'\n');os.chmod(people,0o600)
+    os.chown(people,999,1000)
     values.setdefault('GREVMIND_ROOT',str(base));values.setdefault('CORE_IMAGE','grevmind-core:rework')
     for key in ('WEB_API_KEY','DISCORD_API_KEY'):
         if not values.get(key):values[key]=secrets.token_hex(32)
@@ -87,6 +95,9 @@ def main():
     if args.connect_web:
         from connect_webui import connect
         connect(base,source,environment,compose,values,envfile)
+    if args.check_group:
+        subprocess.run(['docker','exec','-i','grevmind-core','python','-'],input=(source/'tools/probe_group.py').read_text(encoding='utf8'),text=True,check=True,timeout=480)
+        print('Real-model group probe completed in isolated state. Review its replies; no Discord messages were sent.',flush=True)
     if args.discord:
         subprocess.run(compose+['--profile','discord','build','discord'],check=True,env=environment)
         prior=subprocess.run(['docker','inspect','-f','{{.State.Running}}','grevmind-discord'],capture_output=True,text=True)
