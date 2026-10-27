@@ -44,7 +44,8 @@ class Handler(BaseHTTPRequestHandler):
             if data.get('model')!='grevmind':raise ValueError('Select grevmind')
             # Validate before SSE headers; ignore caller tool declarations entirely.
             from .history import turns,override
-            override(turns(data.get('messages')))
+            from .research import selection
+            selection(override(turns(data.get('messages')))[1])
         except PermissionError:return self.write_json(403,{'error':'Conversation scope denied'})
         except (ValueError,KeyError,TypeError):return self.write_json(400,{'error':'Invalid text conversation'})
         profile='';owner=os.environ.get('PRIMARY_USER_ID','')
@@ -54,7 +55,7 @@ class Handler(BaseHTTPRequestHandler):
         stream=bool(data.get('stream'));identifier='chatcmpl-'+uuid.uuid4().hex;created=int(time.time())
         def event(content=None,finish=None):
             return {'id':identifier,'object':'chat.completion.chunk','created':created,'model':'grevmind',
-              'choices':[{'index':0,'delta':{'content':content} if content is not None else {},'finish_reason':finish}]}
+              'choices':[{'index':0,'delta':dict({'content':content},**({'grevmind_phase':content.phase} if getattr(content,'phase',None) else {})) if content is not None else {},'finish_reason':finish}]}
         try:
             if stream:
                 self.send_response(200);self.send_header('Content-Type','text/event-stream')

@@ -1,7 +1,7 @@
 """Thin text adapter: public transcripts and participation; generation only via shared core."""
 import asyncio,json,os,pathlib,re,time,urllib.request
 import discord
-from .streaming import Draft,next_content
+from .streaming import StagedDraft,next_update
 
 class Bot(discord.Client):
     async def setup_hook(self):
@@ -29,7 +29,7 @@ class Bot(discord.Client):
             sent=await message.reply(text,mention_author=False,allowed_mentions=discord.AllowedMentions.none())
             self.sent=(self.sent+[sent.id])[-100:];return sent
         async def edit(sent,text):await sent.edit(content=text,allowed_mentions=discord.AllowedMentions.none())
-        draft=Draft(send,edit);stored='';response=None
+        draft=StagedDraft(send,edit);stored='';response=None
         async def record():
             nonlocal stored
             actual=draft.delivered_body
@@ -39,9 +39,10 @@ class Bot(discord.Client):
         try:
             response=await asyncio.to_thread(self.open_core,'/v1/chat/completions',{'model':'grevmind','stream':True,'event_id':event_id})
             while True:
-                text=await asyncio.to_thread(next_content,response)
-                if text is None:break
-                await draft.accept(text);await record()
+                update=await asyncio.to_thread(next_update,response)
+                if update is None:break
+                await draft.accept(update)
+                await record()
             await draft.flush(final=True)
         finally:
             if response:response.close()
@@ -56,7 +57,7 @@ class Bot(discord.Client):
             except discord.HTTPException:reference=None
         reply_to_bot=getattr(getattr(reference,'author',None),'id',None)==self.user.id or getattr(message.reference,'message_id',None) in self.sent
         mentioned=any(user.id==self.user.id for user in message.mentions)
-        addressed=mentioned or reply_to_bot or bool(re.search(r'\bgrev\s?mind\b|^\s*/(?:fast|deep)\b',message.clean_content,re.I))
+        addressed=mentioned or reply_to_bot or bool(re.search(r'\bgrev\s?mind\b|^\s*/(?:fast|deep|search|code)\b',message.clean_content,re.I))
         event={'id':str(message.id),'server':server,'channel':str(message.channel.id),'author':author,'speaker':message.author.display_name,
           'text':message.content,'username':message.author.name,'mentioned':mentioned,'reply_to_bot':reply_to_bot,
           'mentions':[{'id':str(user.id),'username':user.name,'display_name':user.display_name} for user in message.mentions],

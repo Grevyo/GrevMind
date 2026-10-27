@@ -26,7 +26,25 @@ class Draft:
                 await self.edit(self.messages[index][0],text);self.messages[index][1]=text
         self.last_flush=self.clock()
 
+class StagedDraft:
+    """A visible acknowledgement stays separate from the researched answer."""
+    def __init__(self,send,edit):
+        self.send=send;self.edit=edit;self.draft=Draft(send,edit);self.completed='';self.acknowledged=False
+    @property
+    def delivered_body(self):return self.completed+self.draft.delivered_body
+    async def accept(self,update):
+        if self.acknowledged and update['phase']!='acknowledgement':
+            self.completed+=self.draft.delivered_body+'\n\n';self.draft=Draft(self.send,self.edit);self.acknowledged=False
+        await self.draft.accept(update['text'])
+        if update['phase']=='acknowledgement':
+            await self.draft.flush();self.acknowledged=True
+    async def flush(self,final=False):await self.draft.flush(final=final)
+
 def next_content(response):
+    event=next_update(response)
+    return event['text'] if event is not None else None
+
+def next_update(response):
     """Read in a worker thread; return None only for an explicit completed stream."""
     import json
     while True:
@@ -38,5 +56,5 @@ def next_content(response):
         event=json.loads(value)
         if event.get('error'):raise RuntimeError('Core stream error')
         for choice in event.get('choices',[]):
-            text=choice.get('delta',{}).get('content')
-            if text:return text
+            delta=choice.get('delta',{});text=delta.get('content')
+            if text:return {'text':text,'phase':delta.get('grevmind_phase')}
