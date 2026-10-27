@@ -74,7 +74,7 @@ class Core:
         if self.public.decision(event) not in ('direct','consider'):raise PermissionError('This public input does not request a reply')
         if not text.strip():return {'ok':True,'recorded':False}
         with self.policy_lock:
-            inserted=self.public.record('assistant:'+event,item['server'],'assistant','GrevMind',text,'voice' if source=='discord-voice' else 'text')
+            inserted=self.public.delivered(event,item['server'],text,'voice' if source=='discord-voice' else 'text')
             if inserted:
                 # Event metadata remains in the decisions table; identify the actual user from delivery.
                 author=self.public.author(event)

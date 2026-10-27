@@ -65,6 +65,11 @@ class HTTPTests(unittest.TestCase):
         self.assertIn('First sentence',answer)
         with self.request('/v1/discord/delivered',{'event_id':'event-1','text':answer},key='d') as response:
             self.assertTrue(json.load(response)['recorded'])
+        with self.request('/v1/discord/delivered',{'event_id':'event-1','text':'The actual completed edited reply.'},key='d') as response:
+            self.assertFalse(json.load(response)['recorded'])
+        public=self.server.core.public.turns(settings['guild_id'])
+        self.assertEqual(len([turn for turn in public if turn['role']=='assistant']),1)
+        self.assertEqual(public[-1]['content'],'The actual completed edited reply.')
         with self.server.core.db() as db:
             self.assertEqual(db.execute('SELECT source,event FROM routing').fetchone(),('discord-text','event-1'))
         self.assertNotIn('grevmind:meta',str(self.server.core.public.turns(settings['guild_id'])))

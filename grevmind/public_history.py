@@ -26,6 +26,12 @@ class PublicHistory:
     def turns(self,server):
         with self.db() as db:rows=db.execute('SELECT role,speaker,content FROM turns WHERE server=? ORDER BY id',(str(server),)).fetchall()
         return [dict(role=role,content=content,**({'name':name} if role=='user' else {})) for role,name,content in rows]
+    def delivered(self,event,server,text,medium):
+        inserted=self.record('assistant:'+event,server,'assistant','GrevMind',text,medium)
+        if not inserted:
+            with self.db() as db:
+                db.execute("UPDATE turns SET content=? WHERE event=? AND server=? AND role='assistant'",(clean(text),'assistant:'+event,str(server)))
+        return inserted
     def event(self,event):
         with self.db() as db:row=db.execute('SELECT id,server,role,speaker,content,medium FROM turns WHERE event=?',(str(event),)).fetchone()
         if not row or row[2]!='user':raise ValueError('Unknown public input event')

@@ -1,18 +1,51 @@
 """Thin text adapter: public transcripts and participation; generation only via shared core."""
-import asyncio,json,os,pathlib,re,urllib.request
+import asyncio,json,os,pathlib,re,time,urllib.request
 import discord
+from .streaming import Draft,next_content
 
 class Bot(discord.Client):
     async def setup_hook(self):
         self.config=json.loads(pathlib.Path(os.environ['DISCORD_CONFIG']).read_text())
         self.lock=asyncio.Lock();self.last_error=None;self.sent=[]
+        self.status_task=asyncio.create_task(self.heartbeat())
+    async def heartbeat(self):
+        path=os.environ.get('STATUS_FILE')
+        if not path:return
+        while not self.is_closed():
+            target=pathlib.Path(path);temporary=target.with_suffix('.tmp')
+            temporary.write_text(json.dumps({'ready':self.is_ready(),'at':time.time()}));temporary.replace(target)
+            await asyncio.sleep(5)
     async def on_ready(self):
         if str(self.user.id)!=self.config['application_id']:await self.close();return
         print('Discord connected; all generation uses the shared GrevMind core.',flush=True)
-    def call_core(self,path,payload):
+    def open_core(self,path,payload):
         request=urllib.request.Request(os.environ['CORE_URL']+path,data=json.dumps(payload).encode(),
           headers={'Content-Type':'application/json','Authorization':'Bearer '+os.environ['DISCORD_API_KEY']})
-        with urllib.request.urlopen(request,timeout=180) as response:return json.load(response)
+        return urllib.request.urlopen(request,timeout=300)
+    def call_core(self,path,payload):
+        with self.open_core(path,payload) as response:return json.load(response)
+    async def answer(self,message,event_id):
+        async def send(text):
+            sent=await message.reply(text,mention_author=False,allowed_mentions=discord.AllowedMentions.none())
+            self.sent=(self.sent+[sent.id])[-100:];return sent
+        async def edit(sent,text):await sent.edit(content=text,allowed_mentions=discord.AllowedMentions.none())
+        draft=Draft(send,edit);stored='';response=None
+        async def record():
+            nonlocal stored
+            actual=draft.delivered_body
+            if actual and actual!=stored:
+                await asyncio.to_thread(self.call_core,'/v1/discord/delivered',{'event_id':event_id,'text':actual})
+                stored=actual
+        try:
+            response=await asyncio.to_thread(self.open_core,'/v1/chat/completions',{'model':'grevmind','stream':True,'event_id':event_id})
+            while True:
+                text=await asyncio.to_thread(next_content,response)
+                if text is None:break
+                await draft.accept(text);await record()
+            await draft.flush(final=True)
+        finally:
+            if response:response.close()
+            await record()
     async def on_message(self,message):
         if not(message.guild and str(message.guild.id)==self.config['guild_id'] and str(message.channel.id)==self.config['channel_id']):return
         if message.author.bot or message.webhook_id or not message.content.strip():return
@@ -29,17 +62,9 @@ class Bot(discord.Client):
             mode=decision['mode']
             if decision.get('duplicate') or mode not in ('direct','consider'):return
             async with self.lock:
-                payload={'model':'grevmind','stream':False,'event_id':str(message.id)}
-                if mode=='consider':result=await asyncio.to_thread(self.call_core,'/v1/chat/completions',payload)
+                if mode=='consider':await self.answer(message,str(message.id))
                 else:
-                    async with message.channel.typing():result=await asyncio.to_thread(self.call_core,'/v1/chat/completions',payload)
-                answer=result['choices'][0]['message']['content']
-                if not answer.strip():return
-                display=answer.replace('<!-- grevmind:meta -->','').replace('<!-- /grevmind:meta -->','')
-                for offset in range(0,len(display),1900):
-                    sent=await message.reply(display[offset:offset+1900],mention_author=False,allowed_mentions=discord.AllowedMentions.none())
-                    self.sent=(self.sent+[sent.id])[-100:]
-                await asyncio.to_thread(self.call_core,'/v1/discord/delivered',{'event_id':str(message.id),'text':answer})
+                    async with message.channel.typing():await self.answer(message,str(message.id))
                 self.last_error=None
         except Exception as error:
             self.last_error=type(error).__name__
