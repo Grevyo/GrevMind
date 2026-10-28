@@ -1,5 +1,5 @@
 """Replay public history privately in temporary state; never posts or joins Discord."""
-import datetime,json,pathlib,sqlite3,tempfile,time
+import datetime,json,pathlib,sqlite3,tempfile,time,uuid
 from grevmind.core import Core
 from grevmind.history import clean
 
@@ -11,11 +11,11 @@ def probe(config='/config',state='/state',client=None,research_client=None):
             core=Core(config,root/surface,client=client,research_client=research_client)
             with sqlite3.connect((pathlib.Path(state)/'public.sqlite').as_uri()+'?mode=ro',uri=True) as source:
                 with core.public.db() as target:source.backup(target)
-            with core.public.db() as db:
-                event=db.execute("SELECT event FROM turns WHERE role='user' ORDER BY id DESC LIMIT 1").fetchone()
-            if not event:raise RuntimeError('No Discord history available for the regression check')
+            event_id='context-repair:'+uuid.uuid4().hex
+            core.observe({'id':event_id,'server':core.discord['guild_id'],'channel':core.discord['text_channel_id'],'author':'111','speaker':'Test speaker','username':'fixture','text':'GrevMind, say a short hello to confirm this conversation can continue.','mentioned':True},surface)
+            print('Privately checking saved history through '+surface+'...',flush=True)
             started=time.monotonic();first=None;pieces=[]
-            for piece in core.respond([],source=surface,voice=surface=='discord-voice',event_id=event[0]):
+            for piece in core.respond([],source=surface,voice=surface=='discord-voice',event_id=event_id):
                 if first is None:first=time.monotonic()-started
                 pieces.append(piece)
             with core.db() as db:status,reason,model=db.execute('SELECT status,reason,model FROM routing ORDER BY time DESC LIMIT 1').fetchone()

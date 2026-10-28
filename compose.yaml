@@ -2,7 +2,7 @@ name: grevmind-core
 services:
   llama:
     container_name: grevmind-main-llama
-    image: grevmind-llama:b11905-cuda12
+    image: ${LLAMA_IMAGE:-grevmind-llama:b11905-cuda12}
     restart: unless-stopped
     user: "999:1000"
     read_only: true
@@ -16,6 +16,9 @@ services:
       CUDA_VISIBLE_DEVICES: ${MAIN_GPU_UUID:?}
       NVIDIA_VISIBLE_DEVICES: ${MAIN_GPU_UUID:?}
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      IDLE_SECONDS: ${IDLE_SECONDS:-900}
+      CACHE_ID: ${MODEL_CACHE_ID:-}
+      RESTORE_SLOTS: "1"
     deploy:
       resources:
         reservations:
@@ -29,6 +32,10 @@ services:
         source: ${GREVMIND_ROOT:?}/models/gguf
         target: /models
         read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/core/slot-cache
+        target: /slots
         bind: {create_host_path: false}
     networks: [grevmind]
     logging:
@@ -56,6 +63,7 @@ services:
       RESEARCH_ENABLED: ${RESEARCH_ENABLED:-0}
       RESEARCH_URL: http://research:8003
       RESEARCH_API_KEY: ${RESEARCH_API_KEY:-}
+      IDLE_MANAGED: ${IDLE_MANAGED:-0}
     tmpfs: ["/tmp:size=32m,mode=1777"]
     ports: ["127.0.0.1:18884:8000"]
     extra_hosts: ["host.docker.internal:host-gateway"]

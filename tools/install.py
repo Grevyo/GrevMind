@@ -77,7 +77,7 @@ def main():
     if not envfile.exists() or envfile.read_text()!=text:
         tmp=envfile.with_suffix('.env.tmp');tmp.write_text(text);os.chmod(tmp,0o600);tmp.replace(envfile)
     os.chown(envfile,999,1000)
-    for relative in ('core','config/private'):
+    for relative in ('core','core/slot-cache','config/private'):
         path=base/relative;path.mkdir(parents=True,exist_ok=True);os.chown(path,999,1000);os.chmod(path,0o700)
     environment=dict(os.environ,DOCKER_CONFIG=str(base/'config/docker-cli'),BUILDX_CONFIG=str(base/'config/docker-cli/buildx'))
     pathlib.Path(environment['DOCKER_CONFIG']).mkdir(parents=True,exist_ok=True)
