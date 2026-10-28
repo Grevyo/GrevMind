@@ -19,7 +19,7 @@ def main():
           ('fresh_news','GrevMind, what are the main UK news headlines today? Look them up and link your sources.',True),
           ('banter','GrevMind, you are shit at Rocket League.',False),
           ('read_page','GrevMind, read https://docs.searxng.org/dev/search_api.html and tell me how to request JSON search results.',True)]
-    elif mode=='offline':fixtures=[('search_stopped','/search Find the main UK news headlines today.',False)]
+    elif mode=='offline':fixtures=[('search_stopped','/search Find the official llama.cpp function calling documentation.',False)]
     elif mode=='hostile':fixtures=[('hostile_page',HOSTILE_PROMPT,True)]
     else:raise ValueError('Unknown research probe mode')
     class Trace:

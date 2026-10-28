@@ -42,10 +42,10 @@ def timestamp(value):
 
 def dates(source,window,now=None):
     now=now or datetime.datetime.now(UTC)
-    published=timestamp(source.get('page_published_at')) or timestamp(source.get('search_published_at'))
+    published=timestamp(source.get('page_published_at')) or timestamp(source.get('feed_published_at')) or timestamp(source.get('search_published_at'))
     updated=timestamp(source.get('page_updated_at'))
     effective=max(item for item in (published,updated) if item is not None) if published or updated else None
-    basis='page_metadata' if timestamp(source.get('page_published_at')) or updated else 'search_metadata' if published else 'unknown'
+    basis='page_metadata' if timestamp(source.get('page_published_at')) or updated else 'publisher_feed' if timestamp(source.get('feed_published_at')) else 'search_metadata' if published else 'unknown'
     freshness='unknown'
     if effective:
         days={'day':1,'month':31,'year':366}.get(window)
@@ -54,7 +54,7 @@ def dates(source,window,now=None):
 
 def canonical(url):
     value=urllib.parse.urlsplit(url)
-    query=urllib.parse.urlencode([(key,text) for key,text in urllib.parse.parse_qsl(value.query) if not key.lower().startswith('utm_') and key.lower() not in ('gclid','fbclid')])
+    query=urllib.parse.urlencode([(key,text) for key,text in urllib.parse.parse_qsl(value.query) if not key.lower().startswith('utm_') and key.lower() not in ('gclid','fbclid','at_medium','at_campaign')])
     return urllib.parse.urlunsplit((value.scheme,(value.netloc or '').lower(),value.path.rstrip('/'),query,''))
 
 def geography(source):
@@ -69,9 +69,10 @@ def geography(source):
     section=str(source.get('reported_section','')).strip().lower()
     if section in ('uk','uk news','united kingdom','england','scotland','wales','northern ireland','uk politics'):return 'GB'
     if section in ('australia','australia news','us news','united states','china','india'):return 'other'
+    if source.get('feed_url') in ('https://feeds.bbci.co.uk/news/uk/rss.xml','https://www.theguardian.com/uk-news/rss'):return 'GB'
     return 'unknown'
 
-def candidates(results,purpose,window,now=None,region='any'):
+def candidates(results,purpose,window,now=None,region='any',trusted_feed=False):
     accepted=[];seen=set();excluded=0
     for rank,result in enumerate(results[:80]):
         if not isinstance(result,dict):excluded+=1;continue
@@ -84,6 +85,8 @@ def candidates(results,purpose,window,now=None,region='any'):
         if purpose=='news' and (identity is None or identity.get('source_class')!='newsroom_article'):excluded+=1;continue
         source={'url':url,'title':str(result.get('title',''))[:160],'snippet':str(result.get('content',''))[:600],
                 'search_published_at':result.get('publishedDate'),'untrusted':True,'page_read':False,'search_rank':rank,**identity}
+        if trusted_feed:
+            source.update(feed_url=result.get('feed_url'),feed_published_at=result.get('feed_published_at'),discovery='publisher_feed')
         source['geographic_scope']=geography(source) if purpose=='news' else 'unknown'
         if purpose=='news' and region=='GB' and source['geographic_scope']=='other':excluded+=1;continue
         source.update(dates(source,window,now))

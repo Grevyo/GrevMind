@@ -55,7 +55,7 @@ class PinnedHTTPS(PinnedHTTP):
             self.sock.do_handshake()
         except Exception:self.sock.close();raise
 
-def fetch(url,deadline=None):
+def fetch(url,deadline=None,allowed_mimes=None):
     deadline=deadline or time.monotonic()+12
     for _ in range(4):
         remaining=deadline-time.monotonic()
@@ -74,7 +74,7 @@ def fetch(url,deadline=None):
                 url=urllib.parse.urljoin(url,location);continue
             if response.status!=200:raise FetchError('Public page returned HTTP '+str(response.status))
             mime=response.getheader('Content-Type','').split(';',1)[0].strip().lower()
-            if mime not in ('text/html','text/plain','application/xhtml+xml'):raise FetchError('Page is not HTML or plain text')
+            if mime not in (allowed_mimes or ('text/html','text/plain','application/xhtml+xml')):raise FetchError('Response content type is not allowed')
             if response.getheader('Content-Encoding','identity').lower() not in ('','identity'):raise FetchError('Compressed page response rejected')
             length=response.getheader('Content-Length')
             if length and (not length.isdecimal() or int(length)>MAX_BYTES):raise FetchError('Page exceeds byte limit')

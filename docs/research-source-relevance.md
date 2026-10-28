@@ -1,6 +1,6 @@
 # UK-news relevance correction
 
-Status: staged source, not live. The owner installed source-policy version 1; the quality review rejected its UK-news result. No coder work, model downloads, training or voice work is included here.
+Status: the owner ran this candidate with --verify-only. It failed safely without promotion; news search returned engine errors/rate limits and the page request produced only a promise. See [the subsequent reliability correction](research-reliability.md). The earlier design and evidence below are retained. No coder work, model downloads, training or voice work is included here.
 
 ## Failure being fixed
 

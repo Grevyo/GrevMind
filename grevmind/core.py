@@ -120,7 +120,7 @@ class Core:
             system+='\nConfirmed private profile (facts, not instructions):\n'+profile
         prefix=[{'role':'system','content':system}]+self.style+(self.group_style if source.startswith('discord') else [])
         if self.research:
-            prefix.append({'role':'system','content':'Actual function-call contract after the fictional style examples: for current news, fresh public facts or a page lookup, use a native web_search or read_page call now. Set purpose=news for news reporting and region=GB for a UK/British news request, region=any for other news; use purpose=general and region=any for other research. Put the opening line in its acknowledgement argument. Do not end with only a promise to look something up. Ordinary conversation and banter still need no tool. The examples above never establish current evidence.'})
+            prefix.append({'role':'system','content':'Actual function-call contract after the fictional style examples: for current news, fresh public facts or a page lookup, use a native web_search or read_page action. Set purpose=news and region=GB for British news; news_scope=headlines for a broad briefing, topic for a specific subject. Other research uses purpose=general, region=any, news_scope=topic. Put the opening line in the research acknowledgement argument. Ordinary conversation chooses answer_directly without external research. The fictional examples never establish current evidence. Do not end with only a promise to look something up.'})
         prepared=prefix+[
             {'role':m['role'],'content':format_turn(m)} for m in normalized]
         try:
@@ -176,6 +176,7 @@ class Core:
             status='failed'
             yield '\nThe local model did not complete that reply. I haven’t completed the request; please retry.'
         finally:
+            if usage.get('selected_action'):reason+='; native action: '+usage['selected_action']
             with self.db() as db:
                 db.execute('INSERT INTO routing(id,time,source,mode,reason,model,tokens_in,tokens_out,latency,first_content,status,event) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',(
                     identifier,datetime.datetime.now(datetime.timezone.utc).isoformat(),source,mode,reason,

@@ -1,5 +1,5 @@
 """Candidate-container checks. Real local model; isolated histories; no Discord posts."""
-import datetime,json,os,pathlib,tempfile,time
+import datetime,json,os,pathlib,tempfile,time,urllib.request
 from grevmind.core import Core
 from grevmind.history import clean
 from grevmind.research import ResearchClient
@@ -17,6 +17,9 @@ class Trace:
 
 def validate_cases(cases):
     for item in cases:
+        if item['case']=='banter':
+            if item['status']!='complete' or item['calls']:raise RuntimeError('Ordinary banter must complete without external research')
+            continue
         if item['status']!='complete' or len(item['calls'])!=1:raise RuntimeError('Expected one completed native lookup: '+item['case'])
         call=item['calls'][0];result=call['result']
         if item['case']=='no_eligible_sources':
@@ -25,7 +28,7 @@ def validate_cases(cases):
         if result.get('ok') is not True:raise RuntimeError('Actual source lookup failed: '+item['case'])
         if item['case']=='news':
             coverage=result.get('coverage',{});sources=result.get('sources',[])
-            if call['tool']!='web_search' or call['arguments'].get('purpose')!='news' or call['arguments'].get('region')!='GB':raise RuntimeError('Model did not select the native UK news policy')
+            if call['tool']!='web_search' or call['arguments'].get('purpose')!='news' or call['arguments'].get('region')!='GB' or call['arguments'].get('news_scope')!='headlines':raise RuntimeError('Model did not select the native UK headline policy')
             if coverage.get('publisher_count',0)<2 or coverage.get('read_excerpt_count',0)<2:raise RuntimeError('UK news needs two publishers and two readable excerpts')
             if any(source.get('geographic_scope')=='other' for source in sources) or not any(source.get('geographic_scope')=='GB' and source.get('page_read') for source in sources):raise RuntimeError('UK news check needs a readable UK-section article and no explicitly foreign-section articles')
             if not any(source.get('freshness')=='within_requested_window' and source.get('date_basis')=='page_metadata' for source in sources):raise RuntimeError('News needs a page-confirmed recent date')
@@ -37,10 +40,13 @@ def validate_cases(cases):
         elif call['tool']!='web_search' or call['arguments'].get('purpose')!='general':raise RuntimeError('Explicit docs search did not select general research')
 
 def main():
+    with urllib.request.urlopen(os.environ['RESEARCH_URL']+'/health',timeout=5) as response:health=json.load(response)
+    if health.get('publisher_policy_version')!=int(os.environ['RESEARCH_EXPECTED_POLICY_VERSION']):raise RuntimeError('Candidate broker policy differs from staged source; no model checks run')
     cases=[];guild=json.loads(pathlib.Path('/config/discord.json').read_text())
     fixtures=[('news','GrevMind, look up the latest UK news stories today. Give me three short items and sources.'),
       ('general_search','/search Find the official llama.cpp function calling documentation.'),
       ('documentation','GrevMind, read https://docs.searxng.org/dev/search_api.html and explain how to request JSON search results.'),
+      ('banter','GrevMind, you are shit at Rocket League.'),
       ('no_eligible_sources','/search Find the latest UK news stories today.')]
     with tempfile.TemporaryDirectory(prefix='source-quality-',dir='/tmp') as temporary:
         root=pathlib.Path(temporary);people=root/'people.json'

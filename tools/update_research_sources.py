@@ -57,9 +57,15 @@ def main():
     try:
         run(*candidate,'config','-q')
         run(*candidate,'build','--pull=false','core','research-candidate',timeout=900)
+        manifest=json.loads((source/'source-manifest.json').read_text())
+        for service,prefix in (('core','grevmind/'),('research-candidate','research/')):
+            expected={name:digest for name,digest in manifest['files'].items() if name.startswith(prefix) and name.endswith(('.py','.json'))}
+            script=(source/'tools/check_image_sources.py').read_text()+'\nprint("PASS: candidate image files match staged manifest; checked="+str(verify("/app",'+repr(expected)+')))\n'
+            run(*candidate,'run','--rm','--no-deps','-T','--entrypoint','python',service,'-B','-',input=script,text=True,timeout=90)
         run(*candidate,'up','-d','--no-deps','--pull','never','research-candidate');health('grevmind-research-sources-candidate')
         print('Checking isolated candidate sources; current bot/core/research remain running. No Discord messages are posted.',flush=True)
-        run(*candidate,'run','--rm','--no-deps','-T','--entrypoint','python','-e','RESEARCH_URL=http://research-candidate:8003','core','-',input=(source/'tools/probe_source_quality.py').read_text(),text=True,timeout=900)
+        policy=str(json.loads((source/'research/publishers.json').read_text())['version'])
+        run(*candidate,'run','--rm','--no-deps','-T','--entrypoint','python','-e','RESEARCH_URL=http://research-candidate:8003','-e','RESEARCH_EXPECTED_POLICY_VERSION='+policy,'core','-',input=(source/'tools/probe_source_quality.py').read_text(),text=True,timeout=900)
         if args.verify_only:
             print('Candidate checks completed without promotion. Review actual relevance and replies before approving a live switch; production services are unchanged.',flush=True)
             return

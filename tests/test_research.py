@@ -1,20 +1,20 @@
 import io,json,pathlib,socket,tempfile,threading,time,unittest
 from unittest.mock import patch
 from grevmind.model import LocalModel
-from grevmind.research import stream,selection,PhaseText,source_links
+from grevmind.research import stream,selection,PhaseText,source_links,evidence_payload
 from tools.probe_research import HOSTILE_PROMPT,HostileFixture
 from grevmind.core import Core
 from research import fetch as page
 from research.server import validate
 
 SETTINGS=json.loads(pathlib.Path('config/chat.json').read_text())
-def native_call(name='web_search',arguments=None):return {'id':'native-1','type':'function','function':{'name':name,'arguments':json.dumps(arguments or {'query':'public search','purpose':'general','region':'any','acknowledgement':'Let me check that.'})}}
+def native_call(name='web_search',arguments=None):return {'id':'native-1','type':'function','function':{'name':name,'arguments':json.dumps(arguments if arguments is not None else {'query':'public search','purpose':'general','region':'any','news_scope':'topic','acknowledgement':'Let me check that.'})}}
 class Model:
     def __init__(self,attack=False,banter=False):self.choices=[];self.attack=attack;self.banter=banter
     def tokens(self,*args,**kwargs):return 500
     def native(self,messages,settings,tools,choice,usage):
         self.choices.append(choice);usage.update(prompt_tokens=500,completion_tokens=10)
-        if len(self.choices)==1 and not self.banter:yield {'kind':'call','call':native_call()}
+        if len(self.choices)==1:yield {'kind':'call','call':native_call('answer_directly',{}) if self.banter else native_call()}
         elif self.attack:yield {'kind':'call','call':native_call('read_page',{'url':'http://127.0.0.1','acknowledgement':'No.'})}
         else:yield {'kind':'content','text':'A factual reply.'}
     def stream(self,*args,**kwargs):yield 'The coder is not connected.'
@@ -40,7 +40,7 @@ class ResearchFlowTests(unittest.TestCase):
         output=stream(model,[{'role':'user','content':'Current public question'}],SETTINGS,broker,lambda *args:ledger.append(args),'request',{})
         first=next(output);self.assertIsInstance(first,PhaseText);self.assertEqual(first.phase,'acknowledgement');self.assertEqual(broker.calls,[])
         with self.assertRaises(PermissionError):list(output)
-        self.assertEqual(len(broker.calls),1);self.assertEqual(model.choices,['auto','none']);self.assertEqual(len(ledger),2)
+        self.assertEqual(len(broker.calls),1);self.assertEqual(model.choices,['required','none']);self.assertEqual(len(ledger),2)
     def test_banter_has_no_tool_and_explicit_search_forces_native_choice(self):
         broker=Broker();model=Model(banter=True)
         self.assertEqual(''.join(stream(model,[],SETTINGS,broker,lambda *a:None,'r',{})),'A factual reply.');self.assertEqual(broker.calls,[])
@@ -55,7 +55,29 @@ class ResearchFlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary,patch('grevmind.research.instructions',return_value='Controlled research instruction'):
             core=Core('config',temporary,Model(),research_client=Broker());list(core.respond([{'role':'user','content':'Current public question'}]))
             with core.db() as db:row=db.execute('SELECT tool,arguments,success,answering_model FROM tool_calls').fetchone()
-            self.assertEqual(row,('web_search','{"query": "public search", "purpose": "general", "region": "any"}',1,SETTINGS['model']))
+            self.assertEqual(row,('web_search','{"query": "public search", "purpose": "general", "region": "any", "news_scope": "topic"}',1,SETTINGS['model']))
+    def test_promise_only_selection_is_retried_then_rejected_without_execution(self):
+        class Promise(Model):
+            def native(self,messages,settings,tools,choice,usage):
+                self.choices.append(choice);yield {'kind':'content','text':'I will read it for you.'}
+        model=Promise();broker=Broker();output=stream(model,[],SETTINGS,broker,lambda *a:None,'r',{})
+        with self.assertRaisesRegex(RuntimeError,'No native action'):list(output)
+        self.assertEqual(len(model.choices),2);self.assertEqual(broker.calls,[])
+    def test_retry_uses_the_native_action_without_displaying_the_discarded_promise(self):
+        class Retry(Model):
+            def native(self,messages,settings,tools,choice,usage):
+                self.choices.append(choice)
+                if len(self.choices)==1:yield {'kind':'content','text':'DISCARDED PROMISE'}
+                elif len(self.choices)==2:yield {'kind':'call','call':native_call()}
+                else:yield {'kind':'content','text':'Actual answer'}
+        model=Retry();broker=Broker();reply=''.join(stream(model,[],SETTINGS,broker,lambda *a:None,'r',{}))
+        self.assertNotIn('DISCARDED',reply);self.assertIn('Actual answer',reply);self.assertEqual(len(broker.calls),1)
+    def test_compact_evidence_retains_exact_text_dates_and_unread_snippets(self):
+        result={'ok':True,'coverage':{'publisher_count':2,'search_attempts':[{'query':'transport details'}]},'sources':[{'url':'https://example.org/a','text':'Exact untrusted source text','snippet':'Duplicated preview','page_read':True,'page_published_at':'2026-10-28','search_rank':55},{'url':'https://example.org/b','snippet':'Only available preview','page_read':False}]}
+        compact=evidence_payload(result)
+        self.assertEqual(compact['sources'][0]['text'],result['sources'][0]['text']);self.assertEqual(compact['sources'][0]['page_published_at'],'2026-10-28')
+        self.assertNotIn('snippet',compact['sources'][0]);self.assertEqual(compact['sources'][1]['snippet'],'Only available preview')
+        self.assertNotIn('search_attempts',compact['coverage']);self.assertNotIn('search_rank',compact['sources'][0])
     def test_unknown_tool_or_extra_parameters_are_rejected(self):
         for name,args in [('exec_shell',{'query':'id'}),('web_search',{'query':'hi','url':'http://localhost'}),('read_page',{'url':'file:///etc/passwd'})]:
             with self.assertRaises(ValueError):validate(name,args)
