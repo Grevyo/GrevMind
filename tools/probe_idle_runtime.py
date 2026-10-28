@@ -8,7 +8,7 @@ def api(path,data=None,key=None,timeout=180):
     with urllib.request.urlopen(request,timeout=timeout) as response:return json.load(response)
 def gpu():
     value=subprocess.check_output(['nvidia-smi','--query-gpu=uuid,name,memory.used,power.draw','--format=csv,noheader,nounits'],text=True,timeout=10)
-    return [{'uuid':row[0].strip(),'name':row[1].strip(),'used_mib':float(row[2]),'watts':None if row[3].strip()=='[N/A]' else float(row[3])} for row in (line.split(',') for line in value.strip().splitlines())]
+    return [{'uuid':row[0].strip(),'name':row[1].strip(),'used_mib':float(row[2]),'watts':None if row[3].strip() in ('N/A','[N/A]','[Not Supported]') else float(row[3])} for row in (line.split(',') for line in value.strip().splitlines())]
 def residency():
     path=pathlib.Path('/models')/os.environ['PROBE_MODEL_FILE'];size=path.stat().st_size;pages=(size+mmap.PAGESIZE-1)//mmap.PAGESIZE
     with path.open('rb') as file:
@@ -41,8 +41,10 @@ def cycle(name):
             value=json.loads(raw)
             if value.get('content') and first is None:first=time.monotonic()-started
             if value.get('timings'):timings=value['timings']
+    completed_seconds=time.monotonic()-started
+    time.sleep(10) # Hold the admission, but sample steady awake-idle rather than generation power.
     awake_gpu=gpu();api('/lifecycle/release',{'lease':key})
-    result={'case':name,'admission_seconds':admission_seconds,'load_restore_seconds':load_seconds,'wake_to_first_content_seconds':first,'wake_to_complete_seconds':time.monotonic()-started,'timings':timings,'awake_gpu':awake_gpu}
+    result={'case':name,'admission_seconds':admission_seconds,'load_restore_seconds':load_seconds,'wake_to_first_content_seconds':first,'wake_to_complete_seconds':completed_seconds,'timings':timings,'awake_gpu':awake_gpu,'gpu_sample_idle_seconds':10}
     if first is None or not timings:raise RuntimeError('No completed synthetic model reply')
     print(json.dumps(result),flush=True);return result
 def main():
