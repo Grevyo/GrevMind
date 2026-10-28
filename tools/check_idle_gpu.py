@@ -19,7 +19,7 @@ def main():
     stamp=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     record=base/'core/acceptance'/('idle-gpu-'+stamp+'.json');record.parent.mkdir(exist_ok=True)
     result={'scope':'P2000 verification only, no deployment','started_utc':stamp,'restored_services':False,'images':{name:item['Image'] for name,item in original.items()},'cases':[]}
-    record.write_text(json.dumps(result,indent=2)+'\n');record.chmod(0o600)
+    record.write_text(json.dumps(result,indent=2)+'\n');record.chmod(0o600);os.chown(record,999,1000)
     base_tag='grevmind-llama:idle-base-'+stamp;run('docker','image','tag',original[names[0]]['Image'],base_tag)
     run('docker','build','--pull=false','--build-arg','BASE_IMAGE='+base_tag,'-f',str(source/'runtime/idle.Dockerfile'),'-t','grevmind-llama:idle-candidate',str(source/'runtime'),timeout=900)
     result['candidate_image']=run('docker','image','inspect','-f','{{.Id}}','grevmind-llama:idle-candidate',capture_output=True,text=True).stdout.strip()
@@ -38,7 +38,7 @@ def main():
                 try:
                     logs=run('docker','logs','--tail','3000',candidate,capture_output=True,text=True)
                     log_path=record.with_name(record.stem+'-'+str(len(result['cases']))+'.log')
-                    log_path.write_text(logs.stdout+logs.stderr);log_path.chmod(0o600)
+                    log_path.write_text(logs.stdout+logs.stderr);log_path.chmod(0o600);os.chown(log_path,999,1000)
                 finally:run('docker','rm','-f',candidate)
     try:
         print('Beginning isolated P2000 test. Only GrevMind inference and its text/voice gateways pause; other applications stay running.',flush=True)
@@ -89,7 +89,7 @@ def main():
                     else:restoration_errors.append(name+' readiness')
                 except Exception as error:restoration_errors.append(name+' restart: '+type(error).__name__)
         result['restored_services']=not restoration_errors;result['restoration_errors']=restoration_errors
-        record.write_text(json.dumps(result,indent=2)+'\n');record.chmod(0o600)
+        record.write_text(json.dumps(result,indent=2)+'\n');record.chmod(0o600);os.chown(record,999,1000)
         print('Probe report: '+str(record),flush=True)
         if restoration_errors:raise RuntimeError('Restoration needs attention; see the saved probe report')
     print('PASS: GPU sleep/cache checks completed; existing services restored. Idle mode has NOT been deployed. Voice may need /join again.',flush=True)
