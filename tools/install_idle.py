@@ -56,6 +56,15 @@ def main():
     if old.get('CORE_IMAGE','grevmind-core:rework')!='grevmind-core:rework':raise SystemExit('Unexpected custom core image; separate review required')
     if old.get('IDLE_MANAGED')=='1':print('Idle mode is already enabled; no changes made. Live acceptance remains separate.');return
     if not json.loads((source/'config/wake-lines.json').read_text()).get('approved'):raise SystemExit('Wake lines require approval')
+    settings=json.loads((source/'config/chat.json').read_text());selection=json.loads((source/'config/selection.json').read_text())
+    if old.get('MAIN_GPU_UUID')!='GPU-1068090e-eccc-46cb-3923-4a81804be3b9' or settings['context_tokens']!=8192 or old.get('CONTEXT_TOKENS')!='8192':raise SystemExit('GPU/context settings differ from the reviewed P2000 8192-token test')
+    model=base/'models/gguf'/selection['file']
+    if model.resolve().parent!=(base/'models/gguf').resolve() or old.get('MODEL_FILE')!=selection['file'] or old.get('MODEL_ALIAS')!=selection['id'] or settings['model']!=selection['id']:raise SystemExit('Selected Gemma/configuration differs from the measured model')
+    integrity=json.loads(model.with_suffix('.verified.json').read_text())
+    if integrity.get('id')!=selection['id'] or integrity.get('revision')!=selection['revision'] or integrity.get('bytes')!=model.stat().st_size:raise SystemExit('Selected model integrity record differs')
+    print('Checking the existing model checksum; no weights are downloaded.',flush=True)
+    with model.open('rb') as handle:
+        if hashlib.file_digest(handle,'sha256').hexdigest()!=integrity.get('sha256'):raise SystemExit('Selected model checksum differs')
     environment=dict(os.environ);environment.update(old)
     environment.update(DOCKER_CONFIG=str(base/'config/docker-cli'),BUILDX_CONFIG=str(base/'config/docker-cli/buildx'),COMPOSE_PROJECT_NAME='grevmind-core')
     def run(*command,**kwargs):return subprocess.run(command,check=True,env=environment,timeout=kwargs.pop('timeout',180),**kwargs)
@@ -95,6 +104,7 @@ def main():
             script='import hashlib\nfiles='+repr(expected)+'\nfor p,h in files.items():\n assert hashlib.sha256(open(p,"rb").read()).hexdigest()==h,"Image source differs"\nprint("PASS: '+service+' image source checked")\n'
             run('docker','run','--rm','--pull','never','--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges:true','--user','999:1000','-i','--entrypoint',python,candidates[service],'-B','-',input=script,text=True)
     if envfile.read_bytes()!=previous_raw or any(inspect(MANAGED[service][0])['Image']!=previous[service] for service in MANAGED):raise RuntimeError('Live environment or images changed during build; deployment cancelled')
+    if any(hashlib.sha256((source/name).read_bytes()).hexdigest()!=manifest['files'][name] for name in CONFIG):raise RuntimeError('Mounted configuration changed during build; deployment cancelled')
     new=dict(old,LLAMA_IMAGE=MANAGED['llama'][1],CORE_IMAGE=MANAGED['core'][1],IDLE_MANAGED='1',IDLE_SECONDS='900')
     new['MODEL_CACHE_ID']=hashlib.sha256(json.dumps({name:manifest['files'][name] for name in CONFIG},sort_keys=True).encode()).hexdigest()
     new_raw=''.join(key+'='+value+'\n' for key,value in new.items()).encode();ownership=envfile.stat()
