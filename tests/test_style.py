@@ -45,7 +45,7 @@ class StyleTests(unittest.TestCase):
                 def __init__(self):self.old=[]
                 def tokens(self,messages):return 10000 if len(messages)>35 else 500
                 def stream(self,messages,settings,deep,usage):
-                    self.old.extend(messages[1:]);yield 'Summary of the real earlier turns'
+                    self.old.extend(json.loads(messages[1]['content'])['transcript']);yield 'Summary of the real earlier turns'
             client=Client()
             result,changed,_,_=fit(messages,client,{'output_tokens':2000,'context_tokens':8192},prefix_count=len(prefix))
             self.assertTrue(changed);self.assertEqual(len(client.old),68)

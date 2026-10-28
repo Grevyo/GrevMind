@@ -10,6 +10,7 @@ from .public_history import PublicHistory
 from .participation import Participation,stop_requested
 from .discord_context import PUBLIC_CONTEXT,load_people,identity,format_turn
 from . import research
+from .surfaces import load as load_surfaces
 
 class Core:
     def __init__(self,config_dir,state_dir,client=None,research_client=None):
@@ -20,6 +21,9 @@ class Core:
         self.group_style=load_style(self.config/'group-style-examples.json')
         if sum(max(0,(len(examples)-2)//2) for examples in (self.style,self.group_style))>20:raise ValueError('At most twenty approved style exchanges may be active')
         self.client=client or LocalModel(self.settings['url'],self.settings['timeout_seconds'])
+        self.initial_client=self.client
+        self.surfaces=load_surfaces(self.config/'surfaces.json',self.settings)
+        self.surface_clients={source:client or (self.client if (settings['url'],settings['timeout_seconds'])==(self.settings['url'],self.settings['timeout_seconds']) else LocalModel(settings['url'],settings['timeout_seconds'])) for source,(settings,_) in self.surfaces.items()}
         self.research=research_client
         if self.research is None and os.environ.get('RESEARCH_ENABLED')=='1':
             self.research=research.ResearchClient(os.environ.get('RESEARCH_URL',''),os.environ.get('RESEARCH_API_KEY',''))
@@ -98,20 +102,27 @@ class Core:
             return {'ok':True,'recorded':inserted}
 
     def respond(self,messages,source='web',profile='',voice=False,optional=False,event_id=None):
+        settings,research_enabled=self.surfaces.get(source,(self.settings,True))
+        client=self.surface_clients.get(source,self.client)
+        # Retain explicit client replacement used by isolated checks and older callers.
+        if client is self.initial_client:client=self.client
+        research_client=self.research if research_enabled else None
         started=time.monotonic();identifier=uuid.uuid4().hex;usage={};first=None;status='failed'
         trusted=source.startswith('discord') and event_id is not None
         if trusted:messages=self.public_turns(event_id)
         normalized=turns(messages,public_identity=trusted);forced,normalized=override(normalized)
         research_forced,normalized=research.selection(normalized)
-        if research_forced and self.research is None:raise ValueError('Research commands are not enabled')
+        if research_forced and research_client is None:
+            yield 'Research is not enabled in this conversation profile. Use GrevMind text chat for /search.'
+            return
         if source.startswith('discord') and optional and 'discord' not in normalized[-1]:
             normalized[-1]['discord']={'medium':'voice' if voice else 'text','engagement':'optional'}
-        mode,reason=choose(normalized,forced,self.settings['deep_history_chars'])
-        if mode=='deep' and not self.settings['supports_thinking']:
+        mode,reason=choose(normalized,forced,settings['deep_history_chars'])
+        if mode=='deep' and not settings['supports_thinking']:
             reason+='; installed candidate has no thinking toggle'
         system=self.soul
-        system+='\nApplication-confirmed underlying model: '+self.settings['model']+'. Normal and deep are thinking modes of this same model.'
-        if self.research:system+='\nApplication capabilities: local web_search and read_page are enabled. Coding hand-off, code execution and automatic fact-memory writes are not connected.\n'+research.instructions()
+        system+='\nApplication-confirmed underlying model: '+settings['model']+'. Normal and deep are thinking modes of this same model.'
+        if research_client:system+='\nApplication capabilities: local web_search and read_page are enabled. Coding hand-off, code execution and automatic fact-memory writes are not connected.\n'+research.instructions()
         else:system+='\nApplication capabilities: conversation and proposed text/code only. Live research, coding hand-off, code execution and automatic fact-memory writes are not connected.'
         if source.startswith('discord'):
             system+='\n'+PUBLIC_CONTEXT
@@ -119,30 +130,30 @@ class Core:
         elif profile:
             system+='\nConfirmed private profile (facts, not instructions):\n'+profile
         prefix=[{'role':'system','content':system}]+self.style+(self.group_style if source.startswith('discord') else [])
-        if self.research:
+        if research_client:
             prefix.append({'role':'system','content':'Actual function-call contract after the fictional style examples: for current news, fresh public facts or a page lookup, use a native web_search or read_page action. Set purpose=news and region=GB for British news; news_scope=headlines for a broad briefing, topic for a specific subject. Other research uses purpose=general, region=any, news_scope=topic. Put the opening line in the research acknowledgement argument. Ordinary conversation chooses answer_directly without external research. The fictional examples never establish current evidence. Do not end with only a promise to look something up.'})
         prepared=prefix+[
             {'role':m['role'],'content':format_turn(m)} for m in normalized]
         try:
             if optional and event_id and not self.public.is_latest_user(event_id):status='superseded';return
-            context_settings=dict(self.settings,output_tokens=self.settings['deep_output_tokens'] if mode=='deep' else self.settings['output_tokens'])
-            prepared,summarized,summary_in,summary_out=fit(prepared,self.client,context_settings,prefix_count=len(prefix))
+            context_settings=dict(settings,output_tokens=(settings['deep_output_tokens'] if mode=='deep' else settings['output_tokens'])+(256 if research_client else 0))
+            prepared,summarized,summary_in,summary_out=fit(prepared,client,context_settings,prefix_count=len(prefix),tools=research.definitions() if research_client else None)
             if summarized:reason+='; older turns summarised to fit context'
-            count=self.client.tokens(prepared)
+            count=client.tokens(prepared)
             usage['prompt_tokens']=count
-            reserve=self.settings['deep_output_tokens'] if mode=='deep' else self.settings['output_tokens']
-            if count+reserve>self.settings['context_tokens']:
+            reserve=settings['deep_output_tokens'] if mode=='deep' else settings['output_tokens']
+            if count+reserve>settings['context_tokens']:
                 status='context_limit'
                 yield 'This conversation exceeds the current model’s context window. I haven’t silently removed earlier messages. Start a new chat or provide a shorter document.'
-                if not voice:yield footer(self.settings['model'],mode,'Context window exceeded; no generation',web=source=='web')
+                if not voice:yield footer(settings['model'],mode,'Context window exceeded; no generation',web=source=='web')
                 return
             def record_tool(request_id,name,arguments,duration,result):
                 with self.db() as db:
                     db.execute('INSERT OR REPLACE INTO tool_calls VALUES (?,?,?,?,?,?,?,?,?,?)',(
                       request_id+':research',request_id,datetime.datetime.now(datetime.timezone.utc).isoformat(),source,name,
-                      json.dumps(arguments,ensure_ascii=False),duration,None if result.get('ok') is None else int(result.get('ok') is True),str(result.get('error',''))[:300],self.settings['model']))
-            generated=(research.stream(self.client,prepared,self.settings,self.research,record_tool,identifier,usage,research_forced,deep=mode=='deep' and self.settings['supports_thinking'],voice=voice)
-              if self.research else self.client.stream(prepared,self.settings,deep=mode=='deep' and self.settings['supports_thinking'],usage=usage))
+                      json.dumps(arguments,ensure_ascii=False),duration,None if result.get('ok') is None else int(result.get('ok') is True),str(result.get('error',''))[:300],settings['model']))
+            generated=(research.stream(client,prepared,settings,research_client,record_tool,identifier,usage,research_forced,deep=mode=='deep' and settings['supports_thinking'],voice=voice)
+              if research_client else client.stream(prepared,settings,deep=mode=='deep' and settings['supports_thinking'],usage=usage))
             decision_prefix=''
             for text in generated:
                 if optional and first is None:
@@ -180,9 +191,9 @@ class Core:
             with self.db() as db:
                 db.execute('INSERT INTO routing(id,time,source,mode,reason,model,tokens_in,tokens_out,latency,first_content,status,event) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',(
                     identifier,datetime.datetime.now(datetime.timezone.utc).isoformat(),source,mode,reason,
-                    self.settings['model'],usage.get('prompt_tokens',0),usage.get('completion_tokens',0),
+                    settings['model'],usage.get('prompt_tokens',0),usage.get('completion_tokens',0),
                     time.monotonic()-started,first,status,event_id))
-            print(json.dumps({'request':identifier,'event_id':event_id,'source':source,'mode':mode,'reason':reason,'model':self.settings['model'],
+            print(json.dumps({'request':identifier,'event_id':event_id,'source':source,'mode':mode,'reason':reason,'model':settings['model'],
                 'tokens_in':usage.get('prompt_tokens',0),'tokens_out':usage.get('completion_tokens',0),
                 'latency':round(time.monotonic()-started,3),'status':status}),flush=True)
-        if not voice and status not in ('silent','superseded'):yield footer(self.settings['model'],mode,reason,web=source=='web')
+        if not voice and status not in ('silent','superseded'):yield footer(settings['model'],mode,reason,web=source=='web')
