@@ -7,12 +7,13 @@ except ImportError:
 
 MANAGED={'core':('grevmind-core','grevmind-core:rework'),'research':('grevmind-research','grevmind-research:local')}
 
-def promote(run,compose,previous,candidates,health):
+def promote(run,compose,previous,candidates,health,postcheck=None):
     """Never leave changed runtime tags/containers behind after a failed promotion."""
     try:
         for service in MANAGED:run('docker','image','tag',candidates[service],MANAGED[service][1])
         run(*compose,'up','-d','--no-deps','--pull','never','research','core')
         for container,_ in MANAGED.values():health(container)
+        if postcheck:postcheck()
     except BaseException:
         for service in MANAGED:run('docker','image','tag',previous[service],MANAGED[service][1])
         run(*compose,'up','-d','--no-deps','--pull','never','research','core')

@@ -1,6 +1,6 @@
 # Research reliability candidate
 
-Status: staged source, not live. Coder work remains on hold. The next owner command is test-only; replies and latency must be reviewed before promotion.
+Status: the owner completed the actual-image test-only run successfully. The saved answers were reviewed against their retrieved excerpts; the repair remains unpromoted. See [reviewed promotion](research-reviewed-promotion.md) for the exact tested images and remaining limits. Coder work remains on hold. Earlier design/pre-test evidence below is retained.
 
 ## Failed test-only run
 
