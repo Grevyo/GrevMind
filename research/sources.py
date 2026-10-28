@@ -57,7 +57,21 @@ def canonical(url):
     query=urllib.parse.urlencode([(key,text) for key,text in urllib.parse.parse_qsl(value.query) if not key.lower().startswith('utm_') and key.lower() not in ('gclid','fbclid')])
     return urllib.parse.urlunsplit((value.scheme,(value.netloc or '').lower(),value.path.rstrip('/'),query,''))
 
-def candidates(results,purpose,window,now=None):
+def geography(source):
+    """Only explicit publisher sections establish scope; a .co.uk host does not."""
+    path=urllib.parse.urlsplit(source['url']).path;identity=source.get('publisher_id')
+    if identity=='guardian':
+        if path.startswith(('/uk-news/','/politics/')):return 'GB'
+        if path.startswith(('/australia-news/','/us-news/')):return 'other'
+    if identity=='reuters':
+        if path.startswith('/world/uk/'):return 'GB'
+        if path.startswith(('/world/us/','/world/china/','/world/india/','/world/asia-pacific/')):return 'other'
+    section=str(source.get('reported_section','')).strip().lower()
+    if section in ('uk','uk news','united kingdom','england','scotland','wales','northern ireland','uk politics'):return 'GB'
+    if section in ('australia','australia news','us news','united states','china','india'):return 'other'
+    return 'unknown'
+
+def candidates(results,purpose,window,now=None,region='any'):
     accepted=[];seen=set();excluded=0
     for rank,result in enumerate(results[:80]):
         if not isinstance(result,dict):excluded+=1;continue
@@ -70,8 +84,10 @@ def candidates(results,purpose,window,now=None):
         if purpose=='news' and (identity is None or identity.get('source_class')!='newsroom_article'):excluded+=1;continue
         source={'url':url,'title':str(result.get('title',''))[:160],'snippet':str(result.get('content',''))[:600],
                 'search_published_at':result.get('publishedDate'),'untrusted':True,'page_read':False,'search_rank':rank,**identity}
+        source['geographic_scope']=geography(source) if purpose=='news' else 'unknown'
+        if purpose=='news' and region=='GB' and source['geographic_scope']=='other':excluded+=1;continue
         source.update(dates(source,window,now))
         if purpose=='news' and (source['freshness']=='future_date' or source['freshness']=='out_of_window' and not source.get('live_updates')):excluded+=1;continue
         seen.add(key);accepted.append(source)
-    if purpose=='news':accepted.sort(key=lambda item:(item['freshness']!='within_requested_window',item['search_rank']))
+    if purpose=='news':accepted.sort(key=lambda item:(region=='GB' and item['geographic_scope']!='GB',item['freshness']!='within_requested_window',item['search_rank']))
     return accepted,excluded

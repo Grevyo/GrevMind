@@ -21,7 +21,8 @@ def promote(run,compose,previous,candidates,health):
         raise
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--apply',action='store_true');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--apply',action='store_true');parser.add_argument('--verify-only',action='store_true');args=parser.parse_args()
+    if args.verify_only and not args.apply:raise SystemExit('--verify-only requires --apply for backup and isolated candidate checks')
     source=pathlib.Path(__file__).resolve().parents[1];base=pathlib.Path('/media/SSD-SanDisk/GrevMind')
     if source!=base/'code/rework' or not os.path.ismount(base.parent):raise SystemExit('STOP: use the staged source on mounted SSD-SanDisk')
     values=env_read(source/'.env')
@@ -59,6 +60,9 @@ def main():
         run(*candidate,'up','-d','--no-deps','--pull','never','research-candidate');health('grevmind-research-sources-candidate')
         print('Checking isolated candidate sources; current bot/core/research remain running. No Discord messages are posted.',flush=True)
         run(*candidate,'run','--rm','--no-deps','-T','--entrypoint','python','-e','RESEARCH_URL=http://research-candidate:8003','core','-',input=(source/'tools/probe_source_quality.py').read_text(),text=True,timeout=900)
+        if args.verify_only:
+            print('Candidate checks completed without promotion. Review actual relevance and replies before approving a live switch; production services are unchanged.',flush=True)
+            return
         candidates={service:run('docker','image','inspect','-f','{{.Id}}',MANAGED[service][1].split(':')[0]+':sources-candidate',capture_output=True,text=True).stdout.strip() for service in MANAGED}
         # Abort rather than overwrite an intervening operator deployment/config change.
         if any(image(MANAGED[service][0])!=previous[service] for service in MANAGED):raise RuntimeError('Live images changed during checks; update stopped')

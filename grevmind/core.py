@@ -120,7 +120,7 @@ class Core:
             system+='\nConfirmed private profile (facts, not instructions):\n'+profile
         prefix=[{'role':'system','content':system}]+self.style+(self.group_style if source.startswith('discord') else [])
         if self.research:
-            prefix.append({'role':'system','content':'Actual function-call contract after the fictional style examples: for current news, fresh public facts or a page lookup, use a native web_search or read_page call now. Set search purpose=news for news reporting, general for other research. Put the opening line in its acknowledgement argument. Do not end with only a promise to look something up. Ordinary conversation and banter still need no tool. The examples above never establish current evidence.'})
+            prefix.append({'role':'system','content':'Actual function-call contract after the fictional style examples: for current news, fresh public facts or a page lookup, use a native web_search or read_page call now. Set purpose=news for news reporting and region=GB for a UK/British news request, region=any for other news; use purpose=general and region=any for other research. Put the opening line in its acknowledgement argument. Do not end with only a promise to look something up. Ordinary conversation and banter still need no tool. The examples above never establish current evidence.'})
         prepared=prefix+[
             {'role':m['role'],'content':format_turn(m)} for m in normalized]
         try:

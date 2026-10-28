@@ -31,8 +31,8 @@ class SourceUpdateTests(unittest.TestCase):
         self.assertIn(('docker','image','tag','old-c','grevmind-core:rework'),calls)
         self.assertIn(('docker','image','tag','old-r','grevmind-research:local'),calls)
     def test_news_acceptance_requires_dates_readable_evidence_and_diversity(self):
-        result={'ok':True,'coverage':{'publisher_count':2,'read_excerpt_count':1},'sources':[{'source_class':'newsroom_article','freshness':'within_requested_window','date_basis':'page_metadata'}]}
-        item={'case':'news','status':'complete','reply':'Coverage: 2 publishers','calls':[{'tool':'web_search','arguments':{'purpose':'news'},'result':result}]}
+        result={'ok':True,'coverage':{'publisher_count':2,'read_excerpt_count':2},'sources':[{'source_class':'newsroom_article','freshness':'within_requested_window','date_basis':'page_metadata','geographic_scope':'GB','page_read':True}]}
+        item={'case':'news','status':'complete','reply':'Coverage: 2 publishers','calls':[{'tool':'web_search','arguments':{'purpose':'news','region':'GB'},'result':result}]}
         validate_cases([item])
         for field,value in (('publisher_count',1),('read_excerpt_count',0)):
             prior=result['coverage'][field];result['coverage'][field]=value
@@ -44,10 +44,17 @@ class SourceUpdateTests(unittest.TestCase):
         footer=source_links({'sources':[{'url':'https://www.bbc.co.uk/news/articles/x'}],'coverage':{'purpose':'news','publisher_count':1,'read_excerpt_count':0,'undated_count':1}})
         self.assertIn('Limited to one publisher',footer);self.assertIn('Publication date unavailable',footer)
         self.assertIn('readable excerpts from 0',footer)
+    def test_uk_gate_rejects_the_previous_australian_scope_failure(self):
+        source={'url':'https://www.theguardian.com/australia-news/live/2026/oct/28/example','source_class':'newsroom_article','freshness':'within_requested_window','date_basis':'page_metadata','geographic_scope':'other','page_read':True}
+        item={'case':'news','status':'complete','reply':'Coverage: 3 publishers','calls':[{'tool':'web_search','arguments':{'purpose':'news','region':'GB'},'result':{'ok':True,'coverage':{'publisher_count':3,'read_excerpt_count':2},'sources':[source]}}]}
+        with self.assertRaisesRegex(RuntimeError,'UK-section'):validate_cases([item])
     def test_each_news_link_has_its_own_evidence_and_date_label(self):
         result={'coverage':{'purpose':'news'},'sources':[{'url':'https://www.bbc.co.uk/news/articles/x','page_read':True,'freshness':'within_requested_window'},{'url':'https://news.sky.com/story/x','page_read':False,'freshness':'unknown'}]}
         footer=source_links(result)
         self.assertIn('(readable excerpt; dated in requested window)',footer)
         self.assertIn('(snippet only; date unconfirmed)',footer)
+    def test_news_links_expose_the_actual_bulletin_date_and_search_only_dates(self):
+        footer=source_links({'coverage':{'purpose':'news'},'sources':[{'url':'https://news.sky.com/story/a','freshness':'within_requested_window','date_basis':'search_metadata','published_at':'2026-10-27T17:04:23+00:00'}]})
+        self.assertIn('as of 2026-10-27',footer);self.assertIn('search date only',footer)
 
 if __name__=='__main__':unittest.main()

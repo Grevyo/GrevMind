@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "publishers": [
     {"id":"bbc","name":"BBC News","domains":["bbc.co.uk","bbc.com"],"profile":"bbc"},
     {"id":"reuters","name":"Reuters","domains":["reuters.com"],"profile":"reuters"},

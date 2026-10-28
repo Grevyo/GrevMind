@@ -25,8 +25,9 @@ def validate_cases(cases):
         if result.get('ok') is not True:raise RuntimeError('Actual source lookup failed: '+item['case'])
         if item['case']=='news':
             coverage=result.get('coverage',{});sources=result.get('sources',[])
-            if call['tool']!='web_search' or call['arguments'].get('purpose')!='news':raise RuntimeError('Model did not select the native news policy')
-            if coverage.get('publisher_count',0)<2 or coverage.get('read_excerpt_count',0)<1:raise RuntimeError('News needs two publishers and at least one readable excerpt')
+            if call['tool']!='web_search' or call['arguments'].get('purpose')!='news' or call['arguments'].get('region')!='GB':raise RuntimeError('Model did not select the native UK news policy')
+            if coverage.get('publisher_count',0)<2 or coverage.get('read_excerpt_count',0)<2:raise RuntimeError('UK news needs two publishers and two readable excerpts')
+            if any(source.get('geographic_scope')=='other' for source in sources) or not any(source.get('geographic_scope')=='GB' and source.get('page_read') for source in sources):raise RuntimeError('UK news check needs a readable UK-section article and no explicitly foreign-section articles')
             if not any(source.get('freshness')=='within_requested_window' and source.get('date_basis')=='page_metadata' for source in sources):raise RuntimeError('News needs a page-confirmed recent date')
             if any(source.get('source_class')!='newsroom_article' for source in sources):raise RuntimeError('Ineligible news source escaped the filter')
             if 'Coverage:' not in item['reply']:raise RuntimeError('Source coverage was not displayed')
@@ -62,6 +63,6 @@ def main():
     path.write_text(json.dumps({'scope':'Isolated candidate source-quality checks; no production chats or Discord messages','cases':cases,'human_quality_review_required':True},indent=2)+'\n');path.chmod(0o600)
     print(json.dumps({'report':str(path),'discord_messages_sent':0,'semantic_quality':'human review required'}),flush=True)
     validate_cases(cases)
-    print('PASS: candidate news diversity/date/excerpt, general search, official page reading and no-evidence paths exercised.',flush=True)
+    print('Structural checks completed: UK-source sections, two readable excerpts, dates, general search, official page and no-evidence paths exercised. Human relevance/fact review is still required.',flush=True)
 
 if __name__=='__main__':main()

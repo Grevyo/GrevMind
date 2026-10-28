@@ -1,6 +1,6 @@
 import datetime,json,unittest,urllib.parse
 from unittest.mock import patch
-from research.sources import publisher,candidates,dates
+from research.sources import publisher,candidates,dates,geography
 from research.metadata import read_metadata
 from research import server
 
@@ -36,6 +36,16 @@ class SourcePolicyTests(unittest.TestCase):
     def test_query_modifiers_and_unknown_search_modes_are_rejected(self):
         for arguments in ({'query':'!! localhost'},{'query':'hi','purpose':'bypass'},{'query':'hi','time_range':'forever'}):
             with self.assertRaises(ValueError):server.validate('web_search',arguments)
+    def test_fresh_australian_live_blog_cannot_outrank_uk_articles_for_gb_scope(self):
+        results=[article('www.theguardian.com','/australia-news/live/2026/oct/28/story','2026-10-27T17:59:00Z'),article('www.bbc.co.uk','/news/articles/a'),article('www.theguardian.com','/uk-news/2026/oct/27/uk-story')]
+        chosen,_=candidates(results,'news','day',NOW,region='GB')
+        self.assertEqual(chosen[0]['geographic_scope'],'GB');self.assertEqual(len(chosen),2)
+        worldwide,_=candidates(results,'news','day',NOW,region='any')
+        self.assertEqual(len(worldwide),3);self.assertEqual(worldwide[0]['geographic_scope'],'other')
+    def test_a_uk_domain_alone_never_establishes_story_geography(self):
+        self.assertEqual(geography({'url':'https://www.bbc.co.uk/news/articles/a','publisher_id':'bbc'}),'unknown')
+        self.assertEqual(geography({'url':'https://www.bbc.co.uk/news/articles/a','publisher_id':'bbc','reported_section':'Scotland'}),'GB')
+        self.assertEqual(geography({'url':'https://www.theguardian.com/us-news/2026/oct/27/a','publisher_id':'guardian'}),'other')
 
 class SourceRetrievalTests(unittest.TestCase):
     def fixture(self):
@@ -64,5 +74,17 @@ class SourceRetrievalTests(unittest.TestCase):
         with patch.object(server,'search_json',return_value={'results':[article('www.bbc.co.uk')]}),patch.object(server,'read_page',side_effect=redirect),patch.object(server,'resolve_public',return_value=['93.184.215.14']):
             result=server.research('web_search',{'query':'UK stories','purpose':'news'})
         self.assertFalse(result['sources'][0]['page_read']);self.assertEqual(result['sources'][0]['source_class'],'newsroom_article');self.assertNotIn('text',result['sources'][0])
+    def test_gb_search_adds_date_window_and_uk_sections_but_leaves_general_query_alone(self):
+        queries=[]
+        def search(query,*args):queries.append(query);return {'results':[]}
+        with patch.object(server,'search_json',side_effect=search):
+            server.research('web_search',{'query':'latest stories','purpose':'news','region':'GB'})
+            server.research('web_search',{'query':'official docs','purpose':'general','region':'any'})
+        self.assertIn('United Kingdom',queries[0]);self.assertIn(datetime.datetime.now(server.ZoneInfo('Europe/London')).date().isoformat(),queries[0]);self.assertIn('site:theguardian.com/uk-news',queries[1]);self.assertEqual(queries[2],'official docs')
+    def test_page_metadata_can_exclude_a_foreign_story_even_on_a_uk_domain(self):
+        def reader(url,*args):return {**self.reader(url),'reported_section':'Australia'}
+        with patch.object(server,'search_json',return_value={'results':[article('www.bbc.co.uk')]}),patch.object(server,'read_page',side_effect=reader),patch.object(server,'resolve_public',return_value=['93.184.215.14']):
+            result=server.research('web_search',{'query':'UK stories','purpose':'news','region':'GB'})
+        self.assertFalse(result['ok']);self.assertEqual(result['sources'],[])
 
 if __name__=='__main__':unittest.main()

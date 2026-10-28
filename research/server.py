@@ -1,18 +1,20 @@
 """Private authenticated SearXNG/page broker; no host files, shell or AI provider."""
-import collections,hmac,json,os,threading,time,urllib.parse,urllib.request
+import collections,datetime,hmac,json,os,threading,time,urllib.parse,urllib.request
+from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from .fetch import FetchError,read_page,split_url,resolve_public
-from .sources import candidates,dates,publisher
+from .sources import REGISTRY,candidates,dates,geography,publisher
 
 SEARCH_URL='http://search:8080'
 NEWS_QUERY_SCOPE='(site:bbc.co.uk OR site:theguardian.com OR site:news.sky.com OR site:itv.com/news OR site:reuters.com OR site:apnews.com)'
+UK_QUERY_SCOPE='(site:bbc.co.uk/news/articles OR site:theguardian.com/uk-news OR site:theguardian.com/politics OR site:news.sky.com/story OR site:itv.com/news OR site:reuters.com/world/uk)'
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 SEARCH_OPENER=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
 
 def validate(name,arguments):
     key={'web_search':'query','read_page':'url'}.get(name)
-    allowed={'query','purpose','time_range'} if name=='web_search' else {'url'}
+    allowed={'query','purpose','time_range','region'} if name=='web_search' else {'url'}
     if not key or not isinstance(arguments,dict) or key not in arguments or set(arguments)-allowed:raise ValueError('Unsupported research request')
     value=arguments[key]
     if not isinstance(value,str) or not value.strip() or len(value)>(240 if key=='query' else 2048):raise ValueError('Research argument exceeds its limit')
@@ -20,6 +22,7 @@ def validate(name,arguments):
     if key=='query':
         if arguments.get('purpose','general') not in ('general','news'):raise ValueError('Invalid search purpose')
         if arguments.get('time_range','any') not in ('any','day','month','year'):raise ValueError('Invalid search time range')
+        if arguments.get('region','any') not in ('GB','any'):raise ValueError('Unsupported news region')
         if any(token.startswith(('!',':')) for token in value.split()):raise ValueError('Search engine/category modifiers are not supported')
     if key=='url':split_url(value)
     return key,value
@@ -40,18 +43,24 @@ def search_json(query,category,window,timeout):
 def research(name,arguments):
     key,value=validate(name,arguments)
     if name=='read_page':return {'ok':True,'sources':[read_page(value)]}
-    purpose=arguments.get('purpose','general');window=arguments.get('time_range','day' if purpose=='news' else 'any')
+    purpose=arguments.get('purpose','general');window=arguments.get('time_range','day' if purpose=='news' else 'any');region=arguments.get('region','any')
     deadline=time.monotonic()+28;results=[];attempts=[]
     for category in (('news','general') if purpose=='news' else ('general',)):
         try:
-            query=value+' '+NEWS_QUERY_SCOPE if purpose=='news' and category=='general' else value
+            query=value
+            if purpose=='news':
+                if region=='GB':query+=' United Kingdom'
+                if window=='day':
+                    today=datetime.datetime.now(ZoneInfo('Europe/London')).date()
+                    query+=' '+today.isoformat() # Retrieval hint only; page dates still enforce the rolling window.
+                if category=='general':query+=' '+(UK_QUERY_SCOPE if region=='GB' else NEWS_QUERY_SCOPE)
             data=search_json(query,category,window,min(8,max(.1,deadline-time.monotonic())))
             results.extend(data['results'][:40]);attempts.append({'category':category,'query':query,'results':len(data['results']),'engine_errors':data.get('unresponsive_engines',[])})
         except (OSError,ValueError):
             attempts.append({'category':category,'results':0,'request_failed':True})
-        pool,excluded=candidates(results,purpose,window)
-        if purpose!='news' or len({source['publisher_id'] for source in pool})>=3:break
-    pool,excluded=candidates(results,purpose,window)
+        pool,excluded=candidates(results,purpose,window,region=region)
+        if purpose!='news' or len({source['publisher_id'] for source in pool})>=3 and (region!='GB' or sum(source['geographic_scope']=='GB' for source in pool)>=2):break
+    pool,excluded=candidates(results,purpose,window,region=region)
     collected=[];read_count=0;page_attempts=0;seen_publishers=set();page_deadline=min(deadline,time.monotonic()+12)
     for source in pool:
         if time.monotonic()>=deadline or len(collected)>=6:break
@@ -71,16 +80,20 @@ def research(name,arguments):
                 source.update(page);source.update(final_identity);source['page_read']=True
             except (ValueError,OSError) as error:source['page_read_error']=str(error)[:180] if isinstance(error,FetchError) else 'Page unavailable; snippet only'
         source.update(dates(source,window))
+        if purpose=='news':
+            source['geographic_scope']=geography(source)
+            if region=='GB' and source['geographic_scope']=='other':continue
         if purpose=='news' and source['freshness'] in ('out_of_window','future_date'):continue
         if source['page_read']:read_count+=1
         collected.append(source)
         if purpose=='news':seen_publishers.add(source['publisher_id'])
         if purpose!='news' and len(collected)==3:break
-    if purpose=='news':collected.sort(key=lambda source:(not source['page_read'],source['freshness']!='within_requested_window',source['search_rank']))
+    if purpose=='news':collected.sort(key=lambda source:(not source['page_read'],region=='GB' and source['geographic_scope']!='GB',source['freshness']!='within_requested_window',source['search_rank']))
     sources=collected[:3]
-    coverage={'purpose':purpose,'time_range':window,'publisher_policy_version':1 if purpose=='news' else None,
+    coverage={'purpose':purpose,'time_range':window,'region_requested':region,'publisher_policy_version':REGISTRY['version'] if purpose=='news' else None,
               'publisher_count':len({source.get('publisher_id') for source in sources}) if purpose=='news' else None,
               'read_excerpt_count':sum(source['page_read'] for source in sources),'undated_count':sum(source['freshness']=='unknown' for source in sources),
+              'geographic_scope_unconfirmed':sum(source.get('geographic_scope')=='unknown' for source in sources) if purpose=='news' and region=='GB' else None,
               'excluded_results':excluded,'fallback_used':len(attempts)>1,'search_attempts':attempts}
     if not sources:return {'ok':False,'error':'No eligible news articles were retrieved' if purpose=='news' else 'Search returned no usable sources','sources':[],'coverage':coverage}
     return {'ok':True,'sources':sources,'coverage':coverage}

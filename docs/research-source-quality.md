@@ -1,6 +1,6 @@
 # Research source-policy update
 
-Status: candidate source, not yet installed or accepted. Existing research remains enabled on its previous images until the candidate checks pass. Coder work remains on hold at the owner's request.
+Status: version 1 installed on 27 October at revision 86ae26dede814ce38b85913cbf88880ab4b87956, but source quality was not accepted. Its checks passed mechanically while counting an Australian live blog toward UK-news evidence. See [the relevance correction](research-source-relevance.md) for the next staged, test-only check. Coder work remains on hold at the owner's request. The sections below retain version 1's design and pre-installation evidence.
 
 ## What changes
 
@@ -43,3 +43,7 @@ Only after these checks pass are the candidate image IDs promoted and the core/r
 The owner runs this one sudo command because the setup SSH session has no sudo authentication. That restriction is not bypassed. After applying, review actual replies and coverage before accepting source quality or proceeding to coder planning.
 
 References: [SearXNG search API](https://docs.searxng.org/dev/search_api.html), [SearXNG search syntax](https://docs.searxng.org/user/search-syntax.html).
+
+## Installed result and failed quality review
+
+Backup grevmind-20261027T234721.260794Z.tar.gz passed integrity checks with two users/twelve chats. The candidate tests completed and version 1 promoted only core/research, then removed its own candidate container. Saved report: core/acceptance/research-sources-20261027T234935Z.json. The news answer honestly admitted it lacked three useful UK stories. Nevertheless, the gate counted a newly updated Australian politics page as readable dated evidence because it checked publisher/date/diversity, not requested geography. This is a quality failure, not successful news acceptance. Documentation/search/page-reading and the controlled no-evidence response worked. Core health subsequently responded OK.
