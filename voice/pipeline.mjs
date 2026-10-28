@@ -36,15 +36,15 @@ export class Sentences {
 }
 
 export class VoiceTurn {
-  constructor({ synthesize, play, stop, now = () => performance.now(), onFirstAudio = () => {} }) {
+  constructor({ synthesize, play, stop, now = () => performance.now(), onFirstAudio = () => {}, onFirstRealAudio = () => {} }) {
     this.synthesize = synthesize; this.play = play; this.stop = stop; this.now = now;
-    this.onFirstAudio = onFirstAudio; this.controller = new AbortController();
-    this.cancelled = false; this.spoken = []; this.full = ''; this.firstAudio = null;
+    this.onFirstAudio = onFirstAudio; this.onFirstRealAudio = onFirstRealAudio; this.controller = new AbortController();
+    this.cancelled = false; this.spoken = []; this.full = ''; this.firstAudio = null; this.firstRealAudio = null;
   }
   interrupt() { this.cancelled = true; this.controller.abort(); this.stop(); }
   async run(stream) {
-    const splitter = new Sentences(); let queued = Promise.resolve();
-    const enqueue = sentence => {
+    let splitter = new Sentences(); let queued = Promise.resolve(); let transient = false;
+    const enqueue = (sentence, ephemeral = false) => {
       queued = queued.then(async () => {
         if (this.cancelled) return;
         const pcm = await this.synthesize(sentence, this.controller.signal);
@@ -53,31 +53,40 @@ export class VoiceTurn {
           if (this.firstAudio === null && !this.cancelled) {
             this.firstAudio = this.now(); this.onFirstAudio(this.firstAudio);
           }
+          if (!ephemeral && this.firstRealAudio === null && !this.cancelled) {
+            this.firstRealAudio = this.now(); this.onFirstRealAudio(this.firstRealAudio);
+          }
         });
-        if (!this.cancelled) this.spoken.push(sentence);
+        if (!this.cancelled && !ephemeral) this.spoken.push(sentence);
       });
       // Attach a rejection handler immediately while generation is still streaming.
       queued.catch(() => {});
     };
     let failure = null;
     try {
-      for await (const text of stream) {
+      for await (const update of stream) {
         if (this.cancelled) break;
+        const text = typeof update === 'string' ? update : update.text;
+        const ephemeral = typeof update === 'object' && update.phase === 'wake';
+        if (ephemeral !== transient) {
+          for (const sentence of splitter.push('', true)) enqueue(sentence, transient);
+          splitter = new Sentences(); transient = ephemeral;
+        }
         this.full += text;
-        for (const sentence of splitter.push(text)) enqueue(sentence);
+        for (const sentence of splitter.push(text)) enqueue(sentence, transient);
       }
-      if (!this.cancelled) for (const sentence of splitter.push('', true)) enqueue(sentence);
+      if (!this.cancelled) for (const sentence of splitter.push('', true)) enqueue(sentence, transient);
       await queued;
     } catch (error) {
       if (!this.cancelled) { failure = error.name; this.interrupt(); }
       try { await queued; } catch {}
     }
     return { fullText: this.full, spokenText: this.spoken.join(' '), interrupted: this.cancelled,
-      firstAudio: this.firstAudio, error: failure };
+      firstAudio: this.firstAudio, firstRealAudio: this.firstRealAudio, error: failure };
   }
 }
 
-export async function* sseText(response) {
+export async function* sseText(response, phases = false) {
   if (!response.ok) throw new Error('CoreHTTP' + response.status);
   const decoder = new TextDecoder(); let pending = '';
   for await (const bytes of response.body) {
@@ -89,7 +98,8 @@ export async function* sseText(response) {
       const value = line.slice(5).trim(); if (value === '[DONE]') return;
       const event = JSON.parse(value);
       if (event.error) throw new Error('CoreStreamError');
-      const text = event.choices?.[0]?.delta?.content; if (text) yield text;
+      const delta = event.choices?.[0]?.delta;
+      const text = delta?.content; if (text) yield phases ? { text, phase: delta.grevmind_phase } : text;
     }
   }
   throw new Error('IncompleteCoreStream');

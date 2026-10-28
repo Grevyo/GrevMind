@@ -11,6 +11,7 @@ from .participation import Participation,stop_requested
 from .discord_context import PUBLIC_CONTEXT,load_people,identity,format_turn
 from . import research
 from .surfaces import load as load_surfaces
+from .idle import Session,WakeLines,WAKE_BEGIN,WAKE_END
 
 class Core:
     def __init__(self,config_dir,state_dir,client=None,research_client=None):
@@ -19,6 +20,7 @@ class Core:
         self.soul=(self.config/'SOUL.md').read_text(encoding='utf-8')
         self.style=load_style(self.config/'style-examples.json')
         self.group_style=load_style(self.config/'group-style-examples.json')
+        self.wake_lines=WakeLines(self.config/'wake-lines.json',self.state/'wake-line.json')
         if sum(max(0,(len(examples)-2)//2) for examples in (self.style,self.group_style))>20:raise ValueError('At most twenty approved style exchanges may be active')
         self.client=client or LocalModel(self.settings['url'],self.settings['timeout_seconds'])
         self.initial_client=self.client
@@ -102,10 +104,32 @@ class Core:
             return {'ok':True,'recorded':inserted}
 
     def respond(self,messages,source='web',profile='',voice=False,optional=False,event_id=None):
+        if os.environ.get('IDLE_MANAGED')!='1':
+            yield from self._respond(messages,source,profile,voice,optional,event_id);return
+        # HTTP delivery authenticates source and resolves optional/direct from the
+        # stored Discord event. Text inside a message cannot grant wake permission.
+        if source.startswith('discord') and event_id is not None:
+            optional=self.public.decision(event_id)=='consider'
+        session=Session(self.surface_clients.get(source,self.client))
+        try:
+            admission=session.acquire(direct=not optional)
+            if admission.get('admitted') is not True:return
+            if admission.get('cold'):
+                line=self.wake_lines.pick()
+                if source=='web':line=WAKE_BEGIN+line+WAKE_END
+                yield research.PhaseText(line+'\n\n','wake')
+            session.wake()
+            yield from self._respond(messages,source,profile,voice,optional,event_id,client_override=session.client)
+        except (OSError,ValueError):
+            yield 'The local model could not wake up. I haven’t completed that reply.'
+        finally:session.close()
+
+    def _respond(self,messages,source='web',profile='',voice=False,optional=False,event_id=None,client_override=None):
         settings,research_enabled=self.surfaces.get(source,(self.settings,True))
         client=self.surface_clients.get(source,self.client)
         # Retain explicit client replacement used by isolated checks and older callers.
         if client is self.initial_client:client=self.client
+        if client_override is not None:client=client_override
         research_client=self.research if research_enabled else None
         started=time.monotonic();identifier=uuid.uuid4().hex;usage={};first=None;status='failed'
         trusted=source.startswith('discord') and event_id is not None

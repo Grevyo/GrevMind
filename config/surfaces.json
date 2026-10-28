@@ -10,7 +10,7 @@
       "model_settings": {"model": "gemma4-26b", "url": "http://llama:8080", "output_tokens": 1024, "deep_output_tokens": 2048}
     },
     "discord-voice": {
-      "research_enabled": false,
+      "research_enabled": true,
       "model_settings": {"model": "gemma4-26b", "url": "http://llama:8080", "output_tokens": 512, "deep_output_tokens": 1024, "supports_thinking": false}
     }
   }

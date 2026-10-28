@@ -41,7 +41,7 @@ def main():
     print('Building the core-only candidate. Model weights and other services are unchanged.',flush=True)
     run(*compose,'build','--pull=false','core',timeout=900)
     manifest=json.loads((source/'source-manifest.json').read_text())
-    expected={name:digest for name,digest in manifest['files'].items() if name.startswith('grevmind/') and name.endswith('.py') or name in ('config/SOUL.md','config/chat.json','config/style-examples.json','config/group-style-examples.json','config/discord.json','config/surfaces.json')}
+    expected={name:digest for name,digest in manifest['files'].items() if name.startswith('grevmind/') and name.endswith('.py') or name in ('config/SOUL.md','config/chat.json','config/style-examples.json','config/group-style-examples.json','config/discord.json','config/surfaces.json','config/wake-lines.json')}
     script=(source/'tools/check_image_sources.py').read_text()+'\nprint("PASS: candidate core files checked="+str(verify("/app",'+repr(expected)+')))\n'
     run(*compose,'run','--rm','--no-deps','-T','--entrypoint','python','core','-B','-',input=script,text=True)
     print('Privately replaying the saved Discord conversation. No messages or audio will be sent; this can take several minutes.',flush=True)

@@ -29,14 +29,16 @@ class Draft:
 class StagedDraft:
     """A visible acknowledgement stays separate from the researched answer."""
     def __init__(self,send,edit):
-        self.send=send;self.edit=edit;self.draft=Draft(send,edit);self.completed='';self.acknowledged=False
+        self.send=send;self.edit=edit;self.draft=Draft(send,edit);self.completed='';self.acknowledged=False;self.transient=False
     @property
-    def delivered_body(self):return self.completed+self.draft.delivered_body
+    def delivered_body(self):return self.completed+('' if self.transient else self.draft.delivered_body)
     async def accept(self,update):
-        if self.acknowledged and update['phase']!='acknowledgement':
-            self.completed+=self.draft.delivered_body+'\n\n';self.draft=Draft(self.send,self.edit);self.acknowledged=False
+        if self.acknowledged and (update['phase'] not in ('acknowledgement','wake') or self.transient!=(update['phase']=='wake')):
+            if not self.transient:self.completed+=self.draft.delivered_body+'\n\n'
+            self.draft=Draft(self.send,self.edit);self.acknowledged=False;self.transient=False
+        if update['phase']=='wake':self.transient=True
         await self.draft.accept(update['text'])
-        if update['phase']=='acknowledgement':
+        if update['phase'] in ('acknowledgement','wake'):
             await self.draft.flush();self.acknowledged=True
     async def flush(self,final=False):await self.draft.flush(final=final)
 

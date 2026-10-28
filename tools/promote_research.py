@@ -7,7 +7,7 @@ except ImportError:
     from install import env_read
     from update_research_sources import MANAGED,promote
 
-CONFIG_FILES={'config/SOUL.md','config/chat.json','config/style-examples.json','config/group-style-examples.json','config/discord.json','config/surfaces.json'}
+CONFIG_FILES={'config/SOUL.md','config/chat.json','config/style-examples.json','config/group-style-examples.json','config/discord.json','config/surfaces.json','config/wake-lines.json'}
 
 def runtime_files(manifest,service):
     prefix='grevmind/' if service=='core' else 'research/'

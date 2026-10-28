@@ -3,9 +3,10 @@ import re
 
 META=re.compile(r'\n*<!-- grevmind:meta -->.*?<!-- /grevmind:meta -->\s*$',re.S)
 WEB_META=re.compile(r'\n\n---\n\*Model: [^\n]+ · (?:fast|deep) · [^\n]*\*\s*$')
+WAKE=re.compile(r'<!-- grevmind:wake -->.*?<!-- /grevmind:wake -->\s*',re.S)
 
 def clean(text):
-    return WEB_META.sub('',META.sub('',text)).rstrip()
+    return WAKE.sub('',WEB_META.sub('',META.sub('',text))).rstrip()
 
 def turns(messages,public_identity=False):
     if not isinstance(messages,list) or not messages:raise ValueError('Conversation turns are required')

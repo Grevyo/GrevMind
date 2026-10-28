@@ -71,15 +71,17 @@ async function respond(state, eventId, speechEnd, turnEpoch) {
       return Buffer.from(await response.arrayBuffer());
     },
     play: (pcm, signal, onStart) => playback(state, pcm, signal, onStart),
-    onFirstAudio: timestamp => log({ event: 'first_audio', event_id: eventId,
+    onFirstAudio: timestamp => log({ event: 'first_any_audio', event_id: eventId,
       metric: 'received-vad-end-to-player-start', seconds: (timestamp - speechEnd) / 1000 }),
+    onFirstRealAudio: timestamp => log({ event: 'first_audio', event_id: eventId,
+      metric: 'received-vad-end-to-real-answer-player-start', seconds: (timestamp - speechEnd) / 1000 }),
   });
   state.turn = turn;
   async function* generate() {
     const response = await fetch(new URL('/v1/chat/completions', core), { method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'grevmind', event_id: eventId, stream: true }),
       signal: AbortSignal.any([turn.controller.signal, AbortSignal.timeout(120000)]) });
-    yield* sseText(response);
+    yield* sseText(response, true);
   }
   const result = await turn.run(generate());
   if (result.spokenText) await json(core, '/v1/discord/delivered', { event_id: eventId, text: result.spokenText });

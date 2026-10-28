@@ -9,7 +9,9 @@ class LocalModel:
         self.url=url.rstrip('/');self.timeout=timeout
 
     def post(self,path,payload):
-        request=urllib.request.Request(self.url+path,data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'})
+        headers={'Content-Type':'application/json'}
+        if getattr(self,'lease',None):headers['X-GrevMind-Lease']=self.lease
+        request=urllib.request.Request(self.url+path,data=json.dumps(payload).encode(),headers=headers)
         return urllib.request.urlopen(request,timeout=self.timeout)
 
     def tokens(self,messages,tools=None):

@@ -2,6 +2,17 @@ import asyncio,io,unittest
 from adapters.streaming import Draft,StagedDraft,next_content,next_update,BEGIN,END
 
 class StreamDelivery(unittest.IsolatedAsyncioTestCase):
+ async def test_wake_line_is_visible_but_not_saved_as_conversation(self):
+  visible=[]
+  async def send(text):visible.append(text);return len(visible)-1
+  async def edit(handle,text):visible[handle]=text
+  draft=StagedDraft(send,edit)
+  await draft.accept({'text':'Give me a second to wake up.\n\n','phase':'wake'})
+  self.assertEqual(len(visible),1);self.assertEqual(draft.delivered_body,'')
+  await draft.accept({'text':'Let me check.\n\n','phase':'acknowledgement'})
+  await draft.accept({'text':'The real answer.','phase':'answer'});await draft.flush(final=True)
+  self.assertEqual(len(visible),3);self.assertNotIn('wake up',draft.delivered_body)
+  self.assertIn('Let me check.',draft.delivered_body);self.assertIn('The real answer.',draft.delivered_body)
  async def test_first_actual_text_is_visible_before_final_answer(self):
   visible=[]
   async def send(text):visible.append(text);return len(visible)-1

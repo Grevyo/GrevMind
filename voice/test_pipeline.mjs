@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Sentences, VoiceTurn, sseText } from './pipeline.mjs';
 
+test('wake speech is transient and first real audio is measured separately', async () => {
+  let clock=0;const played=[];const first=[];const real=[];
+  const turn=new VoiceTurn({synthesize:async text=>text,play:async(text,_signal,start)=>{clock+=10;start();played.push(text);},stop:()=>{},now:()=>clock,onFirstAudio:t=>first.push(t),onFirstRealAudio:t=>real.push(t)});
+  async function* updates(){yield {text:'Hold on, waking up. ',phase:'wake'};yield {text:'The actual answer. ',phase:'answer'};}
+  const result=await turn.run(updates());
+  assert.deepEqual(played,['Hold on, waking up.','The actual answer.']);assert.equal(result.spokenText,'The actual answer.');
+  assert.deepEqual(first,[10]);assert.deepEqual(real,[20]);assert.equal(result.firstRealAudio,20);
+});
+
 test('speaks completed sentences before the whole reply exists', () => {
   const split = new Sentences();
   assert.deepEqual(split.push('First sentence. '), ['First sentence.']);
