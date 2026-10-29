@@ -44,6 +44,16 @@ class ShipperTests(unittest.TestCase):
         self.assertEqual((live/'workbench'/'server.py').read_text(),'old workbench')
         self.assertTrue((live/'dashboard'/'gone.html').exists())
         self.assertEqual((live/'dashboard'/'.shipped').read_text(),'oldsha')
+    def test_progress_tracks_real_copy_and_health_stages(self):
+        from unittest.mock import patch
+        snapshots=[];original=shipper.status
+        def record(**fields):
+            result=original(**fields);snapshots.append(dict(result));return result
+        shipper.health=lambda part:self.commit
+        with patch.object(shipper,'status',side_effect=record):shipper.ship(self.commit)
+        self.assertEqual([s['stage'] for s in snapshots],['prepare','copy','verify',None])
+        self.assertEqual([s['completed'] for s in snapshots],[['tests'],['tests','prepare'],['tests','prepare','copy'],['tests','prepare','copy','verify']])
+        self.assertTrue(all(s['state']!='shipped' for s in snapshots[:-1]))
     def test_refuses_anything_but_a_full_commit_id(self):
         for bad in ('','HEAD','abc1234','; rm -rf /'):
             with self.assertRaises(ValueError):shipper.ship(bad)
@@ -51,6 +61,7 @@ class ShipperTests(unittest.TestCase):
 class DashboardShipTests(unittest.TestCase):
     def setUp(self):
         import importlib.util
+        sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/'dashboard'))
         spec=importlib.util.spec_from_file_location('dash_ship',pathlib.Path(__file__).resolve().parents[1]/'dashboard'/'server.py')
         self.dash=importlib.util.module_from_spec(spec);spec.loader.exec_module(self.dash)
         self.temp=tempfile.TemporaryDirectory();self.dash.SHIP=pathlib.Path(self.temp.name)
@@ -70,5 +81,21 @@ class DashboardShipTests(unittest.TestCase):
         self.assertEqual(self.asked[-1],('POST','/projects/grevmind/check'))
         with self.assertRaisesRegex(ValueError,'already under way'):self.dash.ship(commit)
         with self.assertRaises(ValueError):self.dash.ship('HEAD')
+
+    def test_tests_are_visible_and_duplicate_requests_are_rejected(self):
+        original=self.dash.workbench
+        def checking(*args):
+            state=json.loads((self.dash.SHIP/'status.json').read_text())
+            self.assertEqual((state['state'],state['stage'],state['completed']),('testing','tests',[]))
+            with self.assertRaisesRegex(ValueError,'already under way'):self.dash.ship('b'*40)
+            return original(*args)
+        self.dash.workbench=checking;self.dash.ship('a'*40)
+        state=json.loads((self.dash.SHIP/'status.json').read_text())
+        self.assertEqual((state['state'],state['completed']),('queued',['tests']))
+    def test_failed_tests_never_report_a_completed_stage(self):
+        self.passed=False;self.dash.ship('a'*40)
+        state=json.loads((self.dash.SHIP/'status.json').read_text())
+        self.assertEqual((state['state'],state['stage'],state['completed']),('failed','tests',[]))
+        self.assertFalse((self.dash.SHIP/'request.json').exists())
 
 if __name__=='__main__':unittest.main()

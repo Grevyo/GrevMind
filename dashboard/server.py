@@ -53,18 +53,38 @@ def ship_state():
     except ValueError:info={}
     if code!=200:info={'error':info.get('error') or 'The workbench did not answer'}
     return dict(info,project=SHIP_PROJECT,live=live,status=state,ready=SHIP.is_dir(),pending=(SHIP/'request.json').exists())
+SHIP_LOCK=threading.Lock()
+def ship_status(**fields):
+    path=SHIP/'status.json'
+    try:state=json.loads(path.read_text())
+    except (OSError,ValueError):state={}
+    state.update(fields,at=time.time())
+    temp=SHIP/'status.dashboard.tmp';temp.write_text(json.dumps(state));temp.replace(path)
+    return state
+
 def ship(commit):
     if not SHIP.is_dir():raise ValueError('Shipping is not set up on the Zima yet')
     if not COMMIT.match(str(commit)):raise ValueError('Pick a checkpoint to ship')
-    try:state=json.loads((SHIP/'status.json').read_text())
-    except (OSError,ValueError):state={}
-    if (SHIP/'request.json').exists() or state.get('state') in ('shipping','rolling back'):raise ValueError('A ship is already under way')
-    code,body,_=workbench('POST','/projects/'+SHIP_PROJECT+'/check',json.dumps({'commit':commit}).encode())
-    result=json.loads(body or b'{}')
-    if code!=200:raise ValueError(result.get('error') or 'The tests could not run')
-    if not result.get('ok'):return result
-    temp=SHIP/'request.tmp';temp.write_text(json.dumps({'commit':commit,'at':time.time()}));temp.replace(SHIP/'request.json')
-    return result
+    if not SHIP_LOCK.acquire(blocking=False):raise ValueError('A ship is already under way')
+    try:
+        try:state=json.loads((SHIP/'status.json').read_text())
+        except (OSError,ValueError):state={}
+        if (SHIP/'request.json').exists() or state.get('state') in ('queued','shipping','rolling back') or (state.get('state')=='testing' and time.time()-state.get('at',0)<1200):raise ValueError('A ship is already under way')
+        ship_status(state='testing',stage='tests',commit=commit,completed=[],note='Running checkpoint tests')
+        try:
+            code,body,_=workbench('POST','/projects/'+SHIP_PROJECT+'/check',json.dumps({'commit':commit}).encode())
+            result=json.loads(body or b'{}')
+            if code!=200:raise ValueError(result.get('error') or 'The tests could not run')
+            if not result.get('ok'):
+                ship_status(state='failed',stage='tests',note='Checkpoint tests failed. Nothing was shipped. '+str(result.get('summary','')))
+                return result
+            ship_status(state='queued',stage=None,completed=['tests'],note='Tests passed. Waiting for the shipper.')
+            temp=SHIP/'request.tmp';temp.write_text(json.dumps({'commit':commit,'at':time.time()}));temp.replace(SHIP/'request.json')
+            return result
+        except Exception:
+            ship_status(state='failed',stage='tests',note='The shipping request could not finish. Nothing was queued.')
+            raise
+    finally:SHIP_LOCK.release()
 ASSETS={name:(pathlib.Path(__file__).parent/'assets'/name).read_bytes() for name in ('logo.png','icon.png','favicon.png')}
 SESSION_DAYS=90
 SESSION_FILE=chat.DATA/'sessions.json'

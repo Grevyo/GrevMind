@@ -373,7 +373,7 @@ dialog label{font-size:13px;color:var(--muted);display:grid;gap:4px}
   details.steps,.card,.err,.done,.ask,.choices{margin-left:0}select{max-width:130px}
 }
 </style><link rel="stylesheet" href="/ui.css"></head>
-<body>
+<body class="code-page">
 <!--GM-HEADER-->
 <div class="app">
 <aside id="side"><div class="side-head"><span>PROJECTS</span><button type="button" class="pane-btn phone-only" id="studioBtn">Studio</button><button type="button" class="pane-btn" id="sideMin" title="Minimise" aria-label="Minimise projects">&#8249;</button></div>
@@ -381,7 +381,7 @@ dialog label{font-size:13px;color:var(--muted);display:grid;gap:4px}
 <aside id="studio" class="office drawer"><div class="office-heading">THE STUDIO <span><i></i>LIVE TEAM</span><button type="button" class="pane-btn" id="officeMin" aria-label="Minimise the office" title="Minimise">&#8249;</button></div><div class="office-viewport" aria-label="Team office"><svg id="office" viewBox="0 0 240 160" role="group" aria-label="The team's office"></svg></div><div class="office-legend"><span><b>⌨</b> working</span><span><b>?</b> needs you</span><span><b>z</b> asleep</span><span><b>·</b> free</span></div><div id="officeNote" role="status"></div><div id="officeTooltip" class="office-tooltip" hidden></div></aside>
 <main>
   <div class="top" id="top" hidden><h2 id="title"></h2><button class="ghost" id="shipBtn" type="button" hidden title="Test this project's latest checkpoint and put it live">Ship it</button><button class="ghost" id="notesBtn">Notes</button></div>
-  <div class="usage" id="usage" aria-label="Team usage"></div>
+  <div id="shipNotice" hidden><span id="shipNoticeText"></span><button class="ghost" id="shipDetails" type="button">Shipping details</button></div>
   <div id="log"><div class="wrap" id="msgs"></div></div>
   <form id="form" hidden>
     <div class="composer">
@@ -395,6 +395,7 @@ dialog label{font-size:13px;color:var(--muted);display:grid;gap:4px}
       </div>
     </div>
   </form>
+  <div class="usage" id="usage" aria-label="Team usage"></div>
 </main>
 <div class="notes" id="notes" hidden>
   <section><h3>Brief <button class="ghost" id="saveBrief" type="button">Save</button></h3><textarea id="brief" spellcheck="true"></textarea><div class="status" id="briefStatus"></div></section>
@@ -411,6 +412,13 @@ dialog label{font-size:13px;color:var(--muted);display:grid;gap:4px}
   <label>Brief (optional)<textarea id="newBrief" rows="5" spellcheck="true" placeholder="What it is, who it's for, the stack, how you like things done"></textarea></label>
   <div class="row"><span class="status" id="newStatus"></span><button value="cancel" class="ghost" formnovalidate>Cancel</button><button class="primary" id="create" value="ok">Create</button></div>
 </form></dialog>
+<dialog id="shipBox" aria-labelledby="shipTitle">
+  <h3 id="shipTitle">Ship checkpoint</h3>
+  <p id="shipMessage" role="status" aria-live="polite"></p>
+  <ul id="shipCommits"></ul><div id="shipStages"></div>
+  <pre id="shipOutput" hidden></pre>
+  <div class="ship-actions"><button class="ghost" id="shipClose" type="button">Close</button><button class="primary" id="shipConfirm" type="button">Test and ship</button><button class="primary" id="shipReload" type="button" hidden>Reload dashboard</button></div>
+</dialog>
 <dialog id="diffBox"><div class="row" style="padding:10px 14px;border-bottom:1px solid var(--line)"><b id="diffTitle" style="margin-right:auto"></b><button class="ghost" onclick="this.closest('dialog').close()">Close</button></div><pre id="diff" class="mono"></pre></dialog>
 
 <script src="/ui.js"></script>
@@ -1201,11 +1209,11 @@ function officeShut(){return $('studio').classList.contains('min')&&!phone.match
 function paneSize(pane,button,key,shut,label){$(pane).classList.toggle('min',shut);const b=$(button);b.innerHTML=shut?'&#8250;':'&#8249;';
   b.title=shut?'Show '+label:'Minimise';b.setAttribute('aria-label',b.title);GM.store.set(key,shut);if(pane==='studio'){officeFit();ofMotion()}}
 function paneToggle(pane,button,key,label){const shut=!$(pane).classList.contains('min');paneSize(pane,button,key,shut,label);GM.sound(shut?'close':'open')}
-// The studio is as wide as the office needs to fill the window's height, so it never scrolls.
+// Keep the office legible while leaving room for the conversation and allowance cards.
 function officeFit(){const s=$('studio'),room=$('office'),box=document.querySelector('.office-viewport');
   if(phone.matches||s.classList.contains('min')){s.style.width='';return}
   const vb=room.viewBox&&room.viewBox.baseVal;if(!vb||!vb.height||!box.clientHeight)return;
-  s.style.width=Math.round(Math.min(480,Math.max(200,box.clientHeight*vb.width/vb.height))+22)+'px'}
+  s.style.width=Math.round(Math.min(280,Math.max(200,box.clientHeight*vb.width/vb.height)+22))+'px'}
 if('ResizeObserver' in window)new ResizeObserver(officeFit).observe(document.querySelector('.office-viewport'));
 phone.addEventListener('change',()=>{officeFit();ofMotion()});
 $('officeMin').onclick=e=>{e.stopPropagation();if(phone.matches){$('studio').classList.remove('open');return}paneToggle('studio','officeMin','office-min','the office')};
@@ -1259,33 +1267,61 @@ $('archive').onclick=async()=>{if(!confirm('Archive this project? Its files move
   try{await post('/projects/'+current+'/archive');current=null;poll++;history.replaceState(null,'','/code');welcome();projects()}catch(e){alert(e.message)}};
 $('notesBtn').onclick=()=>$('notes').classList.toggle('open');
 // Ship it: the GrevMind project's checkpoints go live on this dashboard, after their tests pass.
-let shipping=null;
-async function shipGet(){const r=await fetch('/api/ship',{cache:'no-store'});if(r.status===401){location.href='/';throw new Error('signed out')}if(!r.ok)throw new Error('The dashboard is restarting');return r.json()}
-async function shipShow(){const b=$('shipBtn');
-  try{const s=await shipGet();b.hidden=!s.ready||s.project!==current;b.dataset.project=s.project}catch(e){b.hidden=true}}
-function shipLabel(text,busy){const b=$('shipBtn');b.textContent=text;b.disabled=!!busy}
-$('shipBtn').onclick=async()=>{if(shipping)return;let s;
-  try{s=await shipGet()}catch(e){return alert(e.message)}
-  if(s.error)return alert(s.error);
-  if(s.busy)return alert('Wait for the current turn to finish, then ship.');
-  if(!s.commits.length)return alert('Nothing new to ship: '+(s.live?s.live.slice(0,7)+' is already live.':'no checkpoints yet.'));
-  const list=s.commits.slice(0,8).map(c=>'• '+c.subject.slice(0,90)).join('\n')+(s.commits.length>8?'\n…and '+(s.commits.length-8)+' more':'');
-  if(!confirm('Ship '+s.commits.length+(s.commits.length===1?' checkpoint':' checkpoints')+' to the live dashboard?\n\n'+list+
-    (s.dirty?'\n\nUnsaved edits in the project are left out.':'')+'\n\nThe tests run first; if any fail, nothing ships. The page reloads when it is live.'))return;
-  shipping=s.head;shipLabel('Testing…',true);
-  try{const r=await fetch('/api/ship',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({commit:s.head})});
-    const body=await r.json().catch(()=>({}));if(!r.ok)throw new Error(body.error||'Could not ship');
-    if(!body.ok){shipping=null;shipLabel('Ship it');return alert('Not shipped: the tests failed.\n\n'+(body.output||body.summary||'').slice(-1500))}}
-  catch(e){shipping=null;shipLabel('Ship it');return alert(e.message)}
-  shipLabel('Shipping…',true);shipWatch()};
-async function shipWatch(){const started=Date.now();
-  while(shipping&&Date.now()-started<40*60000){await new Promise(r=>setTimeout(r,3000));
-    let s;try{s=await shipGet()}catch(e){shipLabel('Restarting…',true);continue}
-    const st=s.status||{};
-    if(st.commit===shipping&&st.state==='shipped'){shipLabel('Live ✓',true);GM.sound('done');setTimeout(()=>location.reload(),1500);return}
-    if(st.commit===shipping&&['rolled back','failed'].includes(st.state)){shipping=null;shipLabel('Ship it');GM.sound('error');return alert(st.note||'Not shipped')}
-    if(st.commit===shipping&&st.note)$('shipBtn').title=st.note}
-  if(shipping){shipping=null;shipLabel('Ship it');alert('Still not live after 40 minutes: check the Zima.')}}
+let shipping=null,shipCandidate=null,shipWatching=false,shipAfter=0;
+const SHIP_STAGES=[['tests','Run checkpoint tests'],['prepare','Prepare checkpoint'],['copy','Copy files'],['verify','Restart and check services'],['rollback','Restore previous version']];
+async function shipGet(){const r=await fetch('/api/ship',{cache:'no-store'});if(r.status===401){location.href='/';throw new Error('signed out')}if(!r.ok)throw new Error('Shipping status is unavailable; reconnecting…');return r.json()}
+function shipModal(){if(!$('shipBox').open)$('shipBox').showModal()}
+function shipRender(st){
+  const finished=['shipped','failed','rolled back'].includes(st.state),completed=st.state==='shipped'?SHIP_STAGES.slice(0,4).map(([id])=>id):st.completed||[];
+  $('shipStages').replaceChildren();
+  for(const [id,label] of SHIP_STAGES){if(id==='rollback'&&st.stage!=='rollback')continue;
+    const active=st.stage===id,failed=(active&&['failed','rolled back'].includes(st.state))||(id==='verify'&&st.stage==='rollback'),done=completed.includes(id);
+    const state=done?'done':failed?'failed':active?'running':'waiting';
+    const row=el('div','ship-stage');row.dataset.stage=id;row.dataset.state=state;
+    const progress=el('progress');progress.max=1;progress.setAttribute('aria-label',label);
+    if(state!=='running')progress.value=done?1:0;
+    row.append(el('b',null,label),el('span',null,done?'Complete':failed?'Failed':active?'Running':'Waiting'),progress);$('shipStages').append(row)}
+  const message=st.note||'Waiting for shipping status…';$('shipMessage').textContent=message;
+  $('shipNotice').hidden=false;$('shipNoticeText').textContent=message;
+  $('shipTitle').textContent=st.state==='shipped'?'Checkpoint is live':st.state==='rolled back'?'Shipping rolled back':st.state==='failed'?'Not shipped':'Shipping checkpoint';
+  $('shipConfirm').hidden=true;$('shipReload').hidden=st.state!=='shipped';
+  $('shipBtn').textContent=finished?'Ship it':'Shipping…';$('shipBtn').disabled=false;
+  if(finished)shipping=null;
+}
+async function shipShow(){const project=current,b=$('shipBtn');
+  try{const s=await shipGet();if(project!==current)return;b.hidden=!s.ready||s.project!==current;b.dataset.project=s.project;
+    if(s.project===current&&['testing','queued','shipping','rolling back'].includes(s.status?.state)){shipping=s.status.commit;shipAfter=0;shipRender(s.status);shipWatch()}}
+  catch(e){b.hidden=true}}
+$('shipDetails').onclick=shipModal;$('shipClose').onclick=()=>$('shipBox').close();$('shipReload').onclick=()=>location.reload();
+$('shipBtn').onclick=async()=>{shipModal();if(shipping)return;
+  shipCandidate=null;$('shipConfirm').hidden=true;$('shipReload').hidden=true;$('shipStages').replaceChildren();$('shipCommits').replaceChildren();$('shipOutput').hidden=true;
+  $('shipTitle').textContent='Ship checkpoint';$('shipMessage').textContent='Checking checkpoints…';const project=current;
+  try{const s=await shipGet();if(project!==current){$('shipMessage').textContent='Project changed. Close this window and try again.';return}
+    if(s.status&&['testing','queued','shipping','rolling back'].includes(s.status.state)){shipping=s.status.commit;shipAfter=0;shipRender(s.status);shipWatch();return}
+    if(s.error)throw new Error(s.error);if(!s.ready||s.project!==current)throw new Error('Shipping is not available for this project.');
+    if(s.busy)throw new Error('Wait for the current turn to finish, then ship.');
+    if(!s.commits?.length)throw new Error('Nothing new to ship.');
+    s.commits.slice(0,8).forEach(c=>$('shipCommits').append(el('li',null,c.subject)));
+    $('shipMessage').textContent='Ship '+s.commits.length+' checkpoint'+(s.commits.length===1?'':'s')+' to the live dashboard? Tests must pass first.'+(s.dirty?' Unsaved edits are left out.':'');
+    shipCandidate={commit:s.head,project,after:s.status?.at||0};$('shipConfirm').hidden=false;$('shipConfirm').disabled=false;
+  }catch(e){$('shipMessage').textContent=e.message}};
+$('shipConfirm').onclick=async()=>{if(!shipCandidate||shipping)return;
+  if(shipCandidate.project!==current){$('shipMessage').textContent='Project changed. Reopen Ship it to check it again.';$('shipConfirm').hidden=true;return}
+  const commit=shipCandidate.commit;shipAfter=shipCandidate.after;shipping=commit;shipCandidate=null;$('shipConfirm').disabled=true;
+  shipRender({state:'requested',note:'Requesting checkpoint tests…',completed:[]});shipWatch();
+  try{const r=await fetch('/api/ship',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({commit})});
+    const body=await r.json();if(!r.ok){shipRender({state:'failed',stage:null,completed:[],note:body.error||'Shipping request was rejected.'});return}
+    if(!body.ok){shipRender({state:'failed',stage:'tests',note:'Not shipped: checkpoint tests failed.',completed:[]});$('shipOutput').hidden=false;$('shipOutput').textContent=body.output||body.summary||''}
+    // The GET status feed is authoritative, including after reconnects or a lost POST response.
+  }catch(e){$('shipMessage').textContent='Could not confirm the request: '+e.message+' Checking shipping status…';$('shipNoticeText').textContent=$('shipMessage').textContent}
+};
+async function shipWatch(){if(shipWatching)return;shipWatching=true;const started=Date.now();
+  try{while(shipping&&Date.now()-started<40*60000){
+    try{const s=await shipGet();if(!shipping)break;const st=s.status||{};if(st.commit===shipping&&(st.at||0)>shipAfter)shipRender(st)}
+    catch(e){$('shipMessage').textContent='Connection interrupted. Waiting for confirmed shipping status…';$('shipNoticeText').textContent=$('shipMessage').textContent}
+    if(shipping)await new Promise(r=>setTimeout(r,3000))}
+    if(shipping){shipping=null;$('shipMessage').textContent='Shipping could not be confirmed after 40 minutes. Check the Zima before trying again.';$('shipNoticeText').textContent=$('shipMessage').textContent;$('shipBtn').textContent='Check shipping'}
+  }finally{shipWatching=false}}
 setInterval(()=>{if(running)setRunning(running)},1000);
 (async()=>{await loadTeam();const start=location.hash.slice(1);if(/^[a-z0-9-]+$/.test(start))open(start);else welcome();projects();setInterval(loadTeam,60000);setInterval(projects,10000);loadWorkers()})();
 </script>

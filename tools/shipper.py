@@ -73,21 +73,23 @@ def wait_for(version,seconds):
 
 def ship(commit):
     if not SHA.match(commit):raise ValueError('Not a commit id')
+    status(state='shipping',stage='prepare',commit=commit,completed=['tests'],note='Preparing checkpoint and backup')
     staging=SHIP/'staging';previous=SHIP/'previous'
     shutil.rmtree(staging,ignore_errors=True);staging.mkdir()
     unpack(commit,staging)
     live=TARGETS[0];old=(live/'dashboard'/STAMP).read_text().strip() if (live/'dashboard'/STAMP).exists() else ''
     shutil.rmtree(previous,ignore_errors=True)
     for part in PARTS:shutil.copytree(live/part,previous/part,ignore=shutil.ignore_patterns('__pycache__'))
-    status(state='shipping',commit=commit,note='Copying '+commit[:7]+' and restarting')
+    status(state='shipping',stage='copy',commit=commit,completed=['tests','prepare'],note='Copying checkpoint files')
     put(staging,commit)
+    status(state='shipping',stage='verify',completed=['tests','prepare','copy'],note='Waiting for dashboard and workbench to restart and pass health checks')
     late=wait_for(commit,WAIT)
-    if not late:return status(state='shipped',live=commit,commit=commit,note='Live now')
+    if not late:return status(state='shipped',stage=None,completed=['tests','prepare','copy','verify'],live=commit,commit=commit,note='Live now: both services passed their health checks')
     # Something didn't come back: put the old version back.
-    status(state='rolling back',commit=commit,note=' and '.join(late)+' did not come back, so the old version is going back')
+    status(state='rolling back',stage='rollback',commit=commit,note=' and '.join(late)+' did not come back, so the old version is going back')
     put(previous,old or 'previous')
     back=not wait_for(old or 'previous',300)
-    return status(state='rolled back',commit=commit,note=' and '.join(late)+' did not come back on '+commit[:7]+'; '+('the old version is running again' if back else 'the old version did not come back either: check the Zima'))
+    return status(state='rolled back',stage='rollback',completed=['tests','prepare','copy']+(['rollback'] if back else []),commit=commit,note=' and '.join(late)+' did not come back on '+commit[:7]+'; '+('the old version is running again' if back else 'the old version did not come back either: check the Zima'))
 
 def main():
     SHIP.mkdir(exist_ok=True)

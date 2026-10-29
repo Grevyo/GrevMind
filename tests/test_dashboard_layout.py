@@ -5,7 +5,7 @@ Requires optional playwright and its Chromium browser; never calls a model.
 import ast,json,pathlib,unittest
 from urllib.parse import urlsplit
 try:
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import sync_playwright,expect
 except ImportError:
     sync_playwright=None
 
@@ -37,6 +37,14 @@ class DashboardLayoutTests(unittest.TestCase):
             route.fulfill(body=(ROOT/path[1:]).read_text(),content_type='text/javascript' if path.endswith('js') else 'text/css');return
         if path in ['/logo.png','/favicon.png','/icon.png']:
             route.fulfill(body=(ROOT/'assets'/path[1:]).read_bytes(),content_type='image/png');return
+        if path=='/api/ship' and hasattr(self,'ship_state'):
+            if getattr(self,'ship_offline',False):route.fulfill(status=503,body='{}');return
+            if request.method=='POST':
+                self.posts.append((path,request.post_data_json))
+                self.ship_state['status']={'commit':'a'*40,'state':'testing','stage':'tests','completed':[],'note':'Running checkpoint tests','at':2}
+                route.fulfill(body=json.dumps(getattr(self,'ship_test_result',{'ok':True})),content_type='application/json')
+            else:route.fulfill(body=json.dumps(self.ship_state),content_type='application/json')
+            return
         if request.method=='POST':self.posts.append((path,request.post_data_json))
         data=[]
         if path=='/api/state':data={'state':'asleep'}
@@ -207,6 +215,66 @@ class DashboardLayoutTests(unittest.TestCase):
         self.page.clock.fast_forward(31000)
         self.assertIn('Resets in 1m',self.page.locator('[data-agent="claude"]').inner_text())
         self.assertEqual(self.errors,[])
+    def test_shipping_modal_real_stages_reconnect_and_completion(self):
+        self.page.clock.install()
+        for width in [1440,390]:
+            with self.subTest(width=width):
+                self.page.goto('about:blank')
+                self.ship_state={'ready':True,'project':'demo','head':'a'*40,'live':'b'*40,'commits':[{'subject':'Checkpoint example'}],'status':{}}
+                self.open('/code#demo',width)
+                dialogs=[];self.page.on('dialog',lambda d:(dialogs.append(d.type),d.dismiss()))
+                self.page.locator('#shipBtn').click();self.assertTrue(self.page.locator('#shipBox').is_visible())
+                self.assertIn('Checkpoint example',self.page.locator('#shipCommits').inner_text())
+                before=len(self.posts);self.page.locator('#shipClose').click();self.assertEqual(len(self.posts),before)
+                self.page.locator('#shipBtn').click();self.page.locator('#shipConfirm').click()
+                self.page.clock.fast_forward(3100);self.page.wait_for_timeout(150)
+                expect(self.page.locator('[data-stage="tests"]')).to_have_attribute('data-state','running')
+                progress=self.page.locator('[data-stage="tests"] progress');self.assertIsNone(progress.get_attribute('value'))
+                self.assertNotIn('Checkpoint is live',self.page.locator('#shipTitle').inner_text())
+                self.page.locator('#shipClose').click();self.assertTrue(self.page.locator('#shipNotice').is_visible())
+                self.ship_state['status'].update(state='shipping',stage='copy',completed=['tests','prepare'],note='Copying files',at=3)
+                self.page.clock.fast_forward(3100);self.page.wait_for_timeout(150);self.page.locator('#shipDetails').click()
+                self.assertEqual(self.page.locator('[data-stage="tests"] progress').get_attribute('value'),'1')
+                self.assertIsNone(self.page.locator('[data-stage="copy"] progress').get_attribute('value'))
+                self.ship_state['status'].update(stage='verify',completed=['tests','prepare','copy'],note='Checking services',at=4)
+                self.page.clock.fast_forward(3100);self.page.wait_for_timeout(150)
+                self.assertIsNone(self.page.locator('[data-stage="verify"] progress').get_attribute('value'))
+                self.ship_offline=True;self.page.clock.fast_forward(3100);self.page.wait_for_timeout(150)
+                expect(self.page.locator('#shipMessage')).to_contain_text('Connection interrupted')
+                self.assertFalse(self.page.locator('#shipReload').is_visible());self.ship_offline=False
+                self.ship_state['status'].update(state='shipped',stage=None,completed=['tests','prepare','copy','verify'],note='Live now',at=5)
+                self.page.clock.fast_forward(3100);self.page.wait_for_timeout(150)
+                expect(self.page.locator('#shipTitle')).to_have_text('Checkpoint is live')
+                self.assertTrue(self.page.locator('#shipReload').is_visible());self.assertEqual(dialogs,[])
+                self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width)
+                self.page.locator('#shipClose').click()
+        self.assertEqual(self.errors,[])
+    def test_shipping_resume_and_failure(self):
+        self.page.clock.install()
+        self.ship_state={'ready':True,'project':'demo','head':'a'*40,'commits':[],
+                         'status':{'state':'shipping','stage':'verify','commit':'a'*40,'completed':['tests','prepare','copy'],'note':'Checking services','at':3}}
+        self.open('/code#demo',390);self.page.locator('#shipDetails').click()
+        self.assertIsNone(self.page.locator('[data-stage="verify"] progress').get_attribute('value'))
+        self.ship_state['status'].update(state='rolling back',stage='rollback',note='Restoring previous version',at=4)
+        self.page.clock.fast_forward(3100);self.page.wait_for_timeout(150)
+        self.assertIsNone(self.page.locator('[data-stage="rollback"] progress').get_attribute('value'))
+        self.ship_state['status'].update(state='rolled back',completed=['tests','prepare','copy','rollback'],note='Previous version restored',at=5)
+        self.page.clock.fast_forward(3100);self.page.wait_for_timeout(150)
+        expect(self.page.locator('#shipTitle')).to_have_text('Shipping rolled back')
+        self.assertFalse(self.page.locator('#shipReload').is_visible())
+        self.assertEqual(self.page.locator('[data-stage="verify"] progress').get_attribute('value'),'0')
+        self.assertEqual(self.errors,[])
+    def test_shipping_test_failure_and_usage_below_composer(self):
+        self.ship_state={'ready':True,'project':'demo','head':'a'*40,'commits':[{'subject':'Test checkpoint'}],'status':{}}
+        self.ship_test_result={'ok':False,'output':'Fixture test failed'}
+        self.open('/code#demo',390)
+        form=self.page.locator('#form').bounding_box();usage=self.page.locator('#usage').bounding_box()
+        self.assertGreaterEqual(usage['y'],form['y']+form['height']-1)
+        self.page.locator('#shipBtn').click();self.page.locator('#shipConfirm').click()
+        expect(self.page.locator('#shipTitle')).to_have_text('Not shipped')
+        self.assertIn('Fixture test failed',self.page.locator('#shipOutput').inner_text())
+        self.assertEqual(self.page.locator('[data-stage="tests"] progress').get_attribute('value'),'0')
+        self.assertFalse(self.page.locator('#shipReload').is_visible());self.assertEqual(self.errors,[])
     def test_corrupt_storage_and_escape_cancel(self):
         self.open('/chat');self.page.evaluate("localStorage.setItem('gm-ui-layout-v1-/chat-desktop','{bad')")
         self.page.reload();self.arrange('Main panels');self.page.keyboard.press('Escape')
