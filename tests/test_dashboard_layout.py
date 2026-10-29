@@ -157,7 +157,16 @@ class DashboardLayoutTests(unittest.TestCase):
                     self.assertIn('100% used · 0% remaining',claude.inner_text())
                     self.assertIn('Resets in 1h',codex.inner_text());self.assertIn('Weekly limit',codex.inner_text())
                     self.assertTrue(codex.get_by_role('button',name='Upgrade').is_disabled())
-                    self.assertEqual(codex.locator('svg').count(),2)
+                    self.assertEqual(codex.locator('svg').count(),1)
+                    for card in [codex,claude]:
+                        outer=card.locator('circle[data-window="5h"][data-part="used"]')
+                        inner=card.locator('circle[data-window="week"][data-part="used"]')
+                        self.assertGreater(float(outer.get_attribute('r')),float(inner.get_attribute('r')))
+                        for coordinate in ['cx','cy']:self.assertEqual(outer.get_attribute(coordinate),inner.get_attribute(coordinate))
+                        ring=card.locator('svg').bounding_box();bounds=card.bounding_box()
+                        self.assertAlmostEqual(ring['x']+ring['width']/2,bounds['x']+bounds['width']/2,delta=1)
+                        self.assertEqual(card.evaluate('(e)=>getComputedStyle(e).textAlign'),'center')
+                    self.assertNotEqual(codex.evaluate('(e)=>getComputedStyle(e).borderTopColor'),claude.evaluate('(e)=>getComputedStyle(e).borderTopColor'))
                     self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width)
         self.usage_team[0]['usage']=None
         self.usage_team[1]['usage']['windows'][0].update(used=None,resets_at=now-60)

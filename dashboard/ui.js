@@ -131,17 +131,21 @@ function allowance(agent){
   if(url){upgrade.href=url;upgrade.target='_blank';upgrade.rel='noopener noreferrer'}else{upgrade.type='button';upgrade.disabled=true;upgrade.title='Upgrade link not available'}
   heading.append(upgrade);box.append(heading);
   const windows=Array.isArray(agent.usage?.windows)?agent.usage.windows:[];
-  const grid=el('div','gm-allowance-windows');
+  const grid=el('div','gm-allowance-windows'),ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+  svg.setAttribute('viewBox','0 0 108 108');svg.setAttribute('aria-hidden','true');svg.classList.add('gm-allowance-chart');grid.append(svg);
   for(const [key,title] of [['5h','5-hour limit'],['week','Weekly limit']]){
     const w=windows.find(w=>w.label===key),raw=w?.used,known=typeof raw==='number'&&Number.isFinite(raw)&&raw>=0&&raw<=100;
-    const row=el('div','gm-allowance-window'),text=el('div','gm-allowance-text');text.append(el('b',null,title));
-    const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 40 40');svg.setAttribute('aria-hidden','true');svg.classList.add('gm-allowance-chart');
-    for(const used of [false,true]){if(used&&!known)continue;const c=document.createElementNS(ns,'circle');c.setAttribute('cx','20');c.setAttribute('cy','20');c.setAttribute('r','15');c.setAttribute('fill','none');c.setAttribute('stroke-width','8');c.setAttribute('pathLength','100');c.setAttribute('stroke',used?(raw>=85?'var(--bad)':raw>=60?'var(--warn)':'var(--accent)'):'var(--line2)');if(used){c.setAttribute('stroke-dasharray',raw+' '+(100-raw));c.setAttribute('transform','rotate(-90 20 20)')}svg.append(c)}
+    const weekly=key==='week',row=el('div','gm-allowance-window '+(weekly?'weekly':'hourly')),text=el('div','gm-allowance-text');
+    text.append(el('b',null,title),el('small','gm-ring-label',weekly?'Inner ring':'Outer ring'));
+    for(const used of [false,true]){if(used&&!known)continue;const c=document.createElementNS(ns,'circle');
+      c.dataset.window=key;c.dataset.part=used?'used':'remaining';c.setAttribute('cx','54');c.setAttribute('cy','54');c.setAttribute('r',weekly?'29':'43');c.setAttribute('fill','none');c.setAttribute('stroke-width','9');c.setAttribute('pathLength','100');
+      c.setAttribute('stroke',used?(weekly?'var(--allowance-inner)':'var(--allowance-colour)'):'var(--allowance-track)');
+      if(used){c.setAttribute('stroke-dasharray',raw+' '+(100-raw));c.setAttribute('transform','rotate(-90 54 54)')}else if(!known)c.setAttribute('stroke-dasharray','3 3');svg.append(c)}
     text.append(el('span',null,known?raw+'% used · '+Math.round((100-raw)*10)/10+'% remaining':'Usage unavailable'));
     const reset=el('strong','gm-allowance-reset');const at=w?.resets_at;
     const timestamp=typeof at==='number'?at*1000:typeof at==='string'?Date.parse(at):NaN;
     if(Number.isFinite(timestamp)){reset.dataset.reset=String(timestamp);reset.title='Reset: '+new Date(timestamp).toLocaleString('en-GB')}else reset.textContent='Reset time unavailable';
-    text.append(reset);row.append(svg,text);grid.append(row)}
+    text.append(reset);row.append(text);grid.append(row)}
   box.append(grid);
   if(!url)box.append(el('small','gm-allowance-note','Upgrade link not available'));
   const checked=agent.usage?.checked;if(typeof checked==='number'&&Number.isFinite(checked))box.append(el('small','gm-allowance-note','Last reported '+new Date(checked*1000).toLocaleString('en-GB')));
