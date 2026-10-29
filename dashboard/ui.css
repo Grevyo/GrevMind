@@ -61,3 +61,33 @@
 .gm-pop button.current{color:var(--accent)}
 .gm-pop hr{border:0;border-top:1px solid var(--line);margin:4px 0}
 .gm-pop .label{padding:6px 10px 2px;font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
+
+/* Layout controls are local assets and keep the original panels and their controls in place. */
+.gm-layout-toggle,.gm-layout-bar button,.gm-layout-bar select,.gm-layout-handle{font:12px/1.4 system-ui,sans-serif;color:var(--ink);background:var(--panel-solid);border:1px solid var(--line2);padding:6px 9px;cursor:pointer}
+.gm-layout-toggle[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+.gm-layout-bar{position:fixed;bottom:0;left:0;right:0;z-index:80;display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 16px;background:var(--panel-solid);border-top:1px solid var(--accent);color:var(--ink);font:12px/1.4 system-ui,sans-serif}
+.gm-layout-bar[hidden],.gm-layout-handle[hidden]{display:none!important}
+.gm-layout-bar label{white-space:nowrap}.gm-layout-bar>span{color:var(--muted)}
+.gm-layout-status:empty{display:none}.gm-layout-stack{display:flex;flex-direction:column}
+.gm-layout-handles{position:fixed;inset:0;z-index:70;pointer-events:none}
+.gm-layout-handle{position:absolute;pointer-events:auto;touch-action:none;cursor:grab;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-color:var(--accent);box-shadow:0 2px 8px #0008;min-height:32px}
+.gm-layout-handle:focus-visible{outline:2px solid var(--ink);outline-offset:2px}.gm-layout-handle.dragging{cursor:grabbing;z-index:1;opacity:.85}
+.gm-layout-target{outline:2px dashed var(--accent);outline-offset:-3px}
+.gm-layout-edit{padding-bottom:110px}
+@media(max-width:820px){
+  .gm-head{height:auto;min-height:52px;flex-wrap:wrap;padding:8px 16px;gap:6px}.gm-nav a{padding:0 6px;min-height:32px}
+  .gm-layout-toggle{margin-left:auto}.gm-layout-bar>span:not(.gm-layout-status){display:none}
+  .gm-layout-edit{height:auto;min-height:100%}.gm-layout-edit .app{display:flex;flex-direction:column;gap:16px;padding:16px;flex:none}
+  .gm-layout-edit .app>aside,.gm-layout-edit .app>.notes{position:static;transform:none;transition:none;width:100%;max-height:60vh;min-height:180px;overflow:auto}
+  .gm-layout-edit .app>main{flex:none;min-height:65vh}.gm-layout-edit #log{max-height:60vh;min-height:180px}
+  .gm-layout-edit .gm-scrim{display:none!important}
+  body>main{padding-left:16px;padding-right:16px}
+}
+@media(max-width:820px){
+  body{overflow-x:clip}
+  .app>aside:not(.open),.app>.notes:not(.open){visibility:hidden;pointer-events:none}
+  #studio{position:fixed}
+  #studio.open{transform:none}
+  .gm-layout-edit .app>aside,.gm-layout-edit .app>.notes{visibility:visible;pointer-events:auto}
+  .gm-layout-edit #studio{position:static;transform:none;width:100%!important}
+}

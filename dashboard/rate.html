@@ -42,7 +42,7 @@ function where(source){return {web:'Web chat (just you)','discord-text':'Discord
 let total=0,done=0;
 function progress(){document.getElementById('progress').style.width=(total?100*done/total:0)+'%';document.getElementById('count').textContent=done+' / '+total}
 function card(s,rated){
-  const c=el('section','card'+(rated?' done':''));const state={scores:Object.assign({},rated?rated.scores:{}),best:rated?rated.best:null};
+  const c=el('section','card'+(rated?' done':''));c.dataset.layoutKey=s.id;c.dataset.layoutName='Conversation '+s.id;const state={scores:Object.assign({},rated?rated.scores:{}),best:rated?rated.best:null};
   c.append(el('div','meta',where(s.source)));
   s.messages.forEach(m=>{const d=el('div','msg'+(m.role==='assistant'?' bot':''));const who=el('b',null,(m.role==='assistant'?'GrevMind':(m.name||'User'))+': ');d.append(who,document.createTextNode(m.content));c.append(d)});
   const bests=[];

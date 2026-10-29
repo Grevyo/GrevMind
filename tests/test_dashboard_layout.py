@@ -1,0 +1,149 @@
+"""Browser regressions with local dashboard assets and stubbed model/workbench APIs.
+Run with: python -m unittest discover -s tests -p test_dashboard_layout.py
+Requires optional playwright and its Chromium browser; never calls a model.
+"""
+import ast,json,pathlib,unittest
+from urllib.parse import urlsplit
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    sync_playwright=None
+
+ROOT=pathlib.Path(__file__).resolve().parents[1]/'dashboard'
+HEADER=next(ast.literal_eval(n.value).decode() for n in ast.parse((ROOT/'server.py').read_text()).body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='HEADER' for t in n.targets))
+
+@unittest.skipUnless(sync_playwright,'Optional Playwright browser tests')
+class DashboardLayoutTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pw=sync_playwright().start()
+        try:cls.browser=cls.pw.chromium.launch()
+        except Exception as error:
+            cls.pw.stop();raise unittest.SkipTest(str(error))
+    @classmethod
+    def tearDownClass(cls):cls.browser.close();cls.pw.stop()
+    def setUp(self):
+        self.context=self.browser.new_context(viewport={'width':1440,'height':1000})
+        self.page=self.context.new_page();self.errors=[];self.posts=[]
+        self.page.on('pageerror',lambda error:self.errors.append(str(error)))
+        self.page.route('**/*',self.route)
+    def tearDown(self):self.context.close()
+    def route(self,route):
+        request=route.request;path=urlsplit(request.url).path
+        pages={'/':'index.html','/chat':'chat.html','/code':'code.html','/rate':'rate.html'}
+        if path in pages:
+            route.fulfill(body=(ROOT/pages[path]).read_text().replace('<!--GM-HEADER-->',HEADER),content_type='text/html',headers={'Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"});return
+        if path in ['/ui.js','/ui.css']:
+            route.fulfill(body=(ROOT/path[1:]).read_text(),content_type='text/javascript' if path.endswith('js') else 'text/css');return
+        if path in ['/logo.png','/favicon.png','/icon.png']:
+            route.fulfill(body=(ROOT/'assets'/path[1:]).read_bytes(),content_type='image/png');return
+        if request.method=='POST':self.posts.append((path,request.post_data_json))
+        data=[]
+        if path=='/api/state':data={'state':'asleep'}
+        elif path=='/api/status':data={'lifecycle':{},'gpus':[None,None],'host':None,'code':None,'services':[],'requests':[],'last_day':[],'tools':[],'discord':[],'at':0}
+        elif path=='/api/code/agents':data=[{'id':'codex','name':'Codex','ready':True,'kind':'local','models':[]}]
+        elif path=='/api/code/projects/demo':data={'name':'Demo','brief':'Existing brief','handoff':'Existing handoff','running':None,'events':[{'n':1,'type':'done','agent':'codex','seconds':1,'ok':True,'question':True,'options':['Keep layout','Reset layout']}]}
+        elif path.endswith('/events'):route.fulfill(status=503,body='{}');return
+        elif path=='/api/models':data=[{'id':'grevmind','name':'GrevMind Auto'}]
+        elif path=='/api/blind':data={'scenarios':[{'id':str(i),'source':'web','messages':[{'role':'user','content':'Hello'}],'replies':[{'id':'a','text':'Hello there'}]} for i in range(2)],'rated':{}}
+        route.fulfill(body=json.dumps(data),content_type='application/json')
+    def open(self,path,width=1440):
+        self.page.set_viewport_size({'width':width,'height':1000});self.page.goto('http://dashboard.test'+path);self.page.wait_for_timeout(150)
+    def arrange(self,name):
+        self.page.get_by_role('button',name='Layout',exact=True).click()
+        self.page.get_by_label('Panels to arrange').select_option(label=name)
+        self.page.wait_for_timeout(80)
+    def order(self,selector):return self.page.locator(selector).evaluate('(e)=>Number(e.style.order)||0')
+    def drag(self,name,target):
+        source=self.page.get_by_role('button',name='Move '+name,exact=True).bounding_box()
+        dest=self.page.locator(target).bounding_box()
+        self.page.mouse.move(source['x']+8,source['y']+8);self.page.mouse.down()
+        self.page.mouse.move(dest['x']+dest['width']/2,dest['y']+min(90,dest['height']/2),steps=10);self.page.mouse.up()
+    def test_code_drag_persists_resets_and_preserves_controls(self):
+        self.open('/code');self.arrange('Main panels');self.drag('Sidebar','#studio')
+        self.assertGreater(self.order('#side'),self.order('#studio'))
+        self.page.get_by_role('button',name='Done',exact=True).click()
+        self.page.locator('#sideMin').click();self.assertIn('min',self.page.locator('#side').get_attribute('class'))
+        self.page.locator('#side').click();self.assertNotIn('min',self.page.locator('#side').get_attribute('class') or '')
+        self.page.reload();self.assertGreater(self.order('#side'),self.order('#studio'))
+        self.arrange('Main panels');self.page.get_by_role('button',name='Reset page',exact=True).click()
+        self.assertEqual(self.order('#side'),0);self.assertEqual(self.order('#studio'),0)
+        self.page.get_by_role('button',name='Done',exact=True).click();self.page.locator('#new').click()
+        self.assertTrue(self.page.locator('#newBox').is_visible());self.assertEqual(self.errors,[])
+    def test_chat_draft_keyboard_and_phone_drawer(self):
+        for width in [1440,390]:
+            with self.subTest(width=width):
+                self.open('/chat',width);self.page.locator('#box').fill('Keep this draft')
+                self.arrange('Conversation');handle=self.page.get_by_role('button',name='Move Message box',exact=True)
+                handle.press('ArrowUp');self.assertLess(self.order('#form'),self.order('#log'))
+                handle.press('ArrowDown');self.assertGreater(self.order('#form'),self.order('#log'))
+                self.page.get_by_role('button',name='Done',exact=True).click()
+                self.assertEqual(self.page.locator('#box').input_value(),'Keep this draft')
+                self.page.locator('#modelBtn').click();self.assertTrue(self.page.locator('#models').is_visible())
+                if width==390:
+                    self.page.locator('#menu').click();self.assertIn('open',self.page.locator('#side').get_attribute('class'))
+                    self.page.locator('.gm-scrim').click(position={'x':375,'y':300})
+                    self.assertNotIn('open',self.page.locator('#side').get_attribute('class') or '')
+                self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width)
+        self.assertEqual(self.errors,[])
+    def test_status_pointer_and_phone_touch_and_separate_layout(self):
+        self.open('/');self.arrange('Page sections');self.drag('Main GPU','#gpu1')
+        self.assertGreater(self.order('#gpu0'),self.order('#gpu1'))
+        self.page.set_viewport_size({'width':390,'height':1000});self.page.wait_for_timeout(100)
+        self.assertEqual(self.order('#gpu0'),0)
+        # Native touch input exercises pointer capture and touch-action, not HTML drag/drop.
+        source=self.page.get_by_role('button',name='Move Main GPU',exact=True).bounding_box();dest=self.page.locator('#gpu1').bounding_box()
+        cdp=self.context.new_cdp_session(self.page)
+        cdp.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':[{'x':source['x']+8,'y':source['y']+8}]})
+        cdp.send('Input.dispatchTouchEvent',{'type':'touchMove','touchPoints':[{'x':dest['x']+10,'y':dest['y']+10}]})
+        cdp.send('Input.dispatchTouchEvent',{'type':'touchEnd','touchPoints':[]})
+        self.assertGreater(self.order('#gpu0'),self.order('#gpu1'))
+        self.page.get_by_role('button',name='Done',exact=True).click()
+        self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),390)
+        self.assertEqual(self.errors,[])
+    def test_blind_dynamic_cards_and_rating_after_move(self):
+        for width in [1440,390]:
+            with self.subTest(width=width):
+                self.open('/rate',width);self.arrange('Blind test cards')
+                self.page.get_by_role('button',name='Move Conversation 1',exact=True).press('ArrowUp')
+                self.assertEqual(self.order('[data-layout-key="1"]'),0)
+                self.page.get_by_role('button',name='Done',exact=True).click()
+                card=self.page.locator('[data-layout-key="1"]');card.get_by_role('button',name='5',exact=True).click();card.get_by_role('radio').check()
+                card.locator('textarea').fill('Still works');card.get_by_role('button',name='Save',exact=True).click()
+                self.page.wait_for_timeout(50);self.assertIn('done',card.get_attribute('class'))
+                self.assertEqual(self.posts[-1],('/api/rate',{'scenario':'1','scores':{'a':5},'best':'a','note':'Still works'}))
+                self.page.reload();self.assertEqual(self.order('[data-layout-key="1"]'),0)
+                self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width)
+        self.assertEqual(self.errors,[])
+    def test_code_phone_drag_question_choices_and_drawers(self):
+        self.open('/code#demo',390);self.arrange('Main panels');self.drag('Sidebar','#studio')
+        self.assertGreater(self.order('#side'),self.order('#studio'))
+        self.page.get_by_role('button',name='Done',exact=True).click()
+        self.page.get_by_role('button',name='Keep layout',exact=True).click()
+        self.assertEqual(self.posts[-1][0],'/api/code/projects/demo/run')
+        self.assertEqual(self.posts[-1][1]['message'],'Keep layout')
+        self.page.locator('#menu').click();self.page.locator('#studioBtn').click()
+        self.assertIn('open',self.page.locator('#studio').get_attribute('class'))
+        self.page.locator('.gm-scrim').click(position={'x':10,'y':300})
+        self.assertNotIn('open',self.page.locator('#studio').get_attribute('class'))
+        self.page.locator('#notesBtn').click();self.assertTrue(self.page.locator('#brief').is_visible())
+        self.assertEqual(self.page.locator('#brief').input_value(),'Existing brief')
+        self.page.locator('.gm-scrim').click(position={'x':10,'y':300})
+        self.assertNotIn('open',self.page.locator('#notes').get_attribute('class'))
+        self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),390)
+        self.assertEqual(self.errors,[])
+    def test_header_reorder_and_narrow_phone(self):
+        for path in ['/chat','/code','/','/rate']:
+            with self.subTest(path=path):
+                self.open(path,320);self.arrange('Header')
+                self.page.get_by_role('button',name='Move Navigation',exact=True).press('ArrowLeft')
+                self.page.get_by_role('button',name='Done',exact=True).click()
+                self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),320)
+                self.assertEqual(self.page.locator('.gm-nav a').count(),4)
+        self.assertEqual(self.errors,[])
+    def test_corrupt_storage_and_escape_cancel(self):
+        self.open('/chat');self.page.evaluate("localStorage.setItem('gm-ui-layout-v1-/chat-desktop','{bad')")
+        self.page.reload();self.arrange('Main panels');self.page.keyboard.press('Escape')
+        self.assertFalse(self.page.locator('.gm-layout-bar').is_visible());self.assertEqual(self.errors,[])
+
+if __name__=='__main__':unittest.main()

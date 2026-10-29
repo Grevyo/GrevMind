@@ -9,7 +9,7 @@ if(nav)nav.querySelectorAll('a').forEach(a=>a.classList.toggle('on',a.getAttribu
 const menu=document.getElementById('menu'),side=document.getElementById('side');
 if(menu&&side){document.body.classList.add('has-side');menu.onclick=()=>side.classList.toggle('open');
   // On a phone sidebars slide over the page: tapping the dimmed space beside one closes it.
-  const drawers=[side,...document.querySelectorAll('.drawer')];
+  const drawers=[side,...document.querySelectorAll('.drawer,.notes')];
   const scrim=el('div','gm-scrim');scrim.onclick=()=>drawers.forEach(d=>d.classList.remove('open'));document.body.append(scrim);
   drawers.forEach(d=>{let was=d.classList.contains('open');
     new MutationObserver(()=>{const now=d.classList.contains('open');if(now===was)return;was=now;scrim.classList.toggle('on',drawers.some(x=>x.classList.contains('open')));
@@ -123,4 +123,65 @@ function list(o){
   draw()}
 
 window.GM={el,pop,list,store,sound,thinking};
+})();
+
+// Move existing panels by changing their order, so forms, listeners and live replies stay intact.
+(()=>{
+const head=document.querySelector('.gm-head');if(!head)return;
+const {el,store}=window.GM,phone=matchMedia('(max-width:820px)');
+const toggle=el('button','gm-layout-toggle','Layout');toggle.type='button';toggle.setAttribute('aria-pressed','false');head.append(toggle);
+const bar=el('div','gm-layout-bar');bar.hidden=true;
+const label=el('label',null,'Move '),select=el('select');select.setAttribute('aria-label','Panels to arrange');label.append(select);
+const hint=el('span',null,'Drag a handle onto another panel, or use its arrow keys. Layouts stay in this browser.');
+const reset=el('button',null,'Reset page'),done=el('button',null,'Done');reset.type=done.type='button';
+const status=el('span','gm-layout-status');status.setAttribute('role','status');
+bar.append(label,hint,reset,done,status);document.body.append(bar);
+const layer=el('div','gm-layout-handles');document.body.append(layer);
+const names={side:'Sidebar',studio:'Studio',notes:'Notes',log:'Conversation',form:'Message box',top:'Conversation title',usage:'Usage',gpu0:'Main GPU',gpu1:'Second GPU',hostcard:'Host',gmState:'Model state',gmSound:'Sounds',menu:'Menu'};
+const groups=[];
+function group(selector,name,stack=false){const parent=document.querySelector(selector);if(!parent)return;
+  const g={parent,name,key:selector,items:[],stack};groups.push(g);const option=el('option',null,name);option.value=String(groups.length-1);select.append(option)}
+group('.gm-head','Header');group('.app','Main panels');group('.app > main','Conversation');group('#notes','Notes');
+if(!document.querySelector('.app')){group('body > main','Page sections',location.pathname==='/rate');group('body > .pagebar','Page heading')}
+group('#list','Blind test cards',true);
+select.value=String(Math.max(0,groups.findIndex(g=>g.name===(document.querySelector('.app')?'Main panels':'Page sections'))));
+let editing=false,drag=null,handles=[],saved={},frame=0;
+function key(){return 'layout-v1-'+location.pathname+'-'+(phone.matches?'phone':'desktop')}
+function read(){const value=store.get(key());saved=value&&typeof value==='object'&&!Array.isArray(value)?value:{}}
+function visible(e){const r=e.getBoundingClientRect();return !e.hidden&&r.width>0&&r.height>0&&getComputedStyle(e).visibility!=='hidden'}
+function refresh(){groups.forEach(g=>{
+  const children=[...g.parent.children].filter(e=>e!==toggle&&!['SCRIPT','STYLE'].includes(e.tagName));
+  g.items=children.map((node,i)=>({node,id:node.dataset.layoutKey||node.id||String(i),name:node.dataset.layoutName||names[node.id]||node.querySelector('h1,h2,h3')?.textContent.trim()||({MAIN:'Chat window',NAV:'Navigation',FORM:'Message box'}[node.tagName])||node.getAttribute('aria-label')||node.textContent.trim().slice(0,28)||'Panel '+(i+1)}));
+  if(g.stack)g.parent.classList.add('gm-layout-stack');
+  const order=Array.isArray(saved[g.key])?saved[g.key].filter(id=>typeof id==='string'):[];
+  const ids=[...new Set([...order.filter(id=>g.items.some(p=>p.id===id)),...g.items.map(p=>p.id)])];
+  g.items.forEach(p=>{if(order.length)p.node.style.order=String(ids.indexOf(p.id));else p.node.style.removeProperty('order')});
+})}
+function ordered(g){return [...g.items].sort((a,b)=>(Number(a.node.style.order)||0)-(Number(b.node.style.order)||0))}
+function move(g,from,to){if(from===to)return;const items=ordered(g),start=items.findIndex(p=>p.node===from.node),end=items.findIndex(p=>p.node===to.node);if(start<0||end<0)return;
+  items.splice(start,1);items.splice(end,0,from);saved[g.key]=items.map(p=>p.id);store.set(key(),saved);refresh();status.textContent=from.name+' moved.'}
+function clearDrag(){if(drag){drag.button.classList.remove('dragging');drag=null}handles.forEach(h=>h.item.node.classList.remove('gm-layout-target'))}
+function buildHandles(){clearDrag();layer.replaceChildren();handles=[];const g=groups[Number(select.value)];if(!g)return;
+  g.items.forEach(item=>{const button=el('button','gm-layout-handle','↔ '+item.name);button.type='button';button.setAttribute('aria-label','Move '+item.name);button.title='Drag to move; arrow keys move one place';
+    button.onpointerdown=e=>{if(e.button!==0)return;e.preventDefault();button.focus();button.setPointerCapture(e.pointerId);drag={g,item,button,x:e.clientX,y:e.clientY,target:null};button.classList.add('dragging')};
+    button.onpointermove=e=>{if(!drag||drag.button!==button)return;drag.x=e.clientX;drag.y=e.clientY;drag.moved=true};
+    button.onpointerup=()=>{if(!drag)return;targetAtPointer();const target=drag.moved&&drag.target;clearDrag();button.style.transform='';if(target)move(g,item,target)};
+    button.onpointercancel=button.onlostpointercapture=()=>{clearDrag();button.style.transform=''};
+    button.onkeydown=e=>{if(e.key==='Escape'){clearDrag();button.style.transform='';return}const delta={ArrowLeft:-1,ArrowUp:-1,ArrowRight:1,ArrowDown:1}[e.key];if(!delta)return;e.preventDefault();const items=ordered(g).filter(p=>visible(p.node)),target=items[items.findIndex(p=>p.node===item.node)+delta];if(target)move(g,item,target)};
+    layer.append(button);handles.push({button,item})})}
+function targetAtPointer(){if(!drag)return;drag.target=null;handles.forEach(h=>{const r=h.item.node.getBoundingClientRect(),over=h.item.node!==drag.item.node&&visible(h.item.node)&&drag.x>=r.left&&drag.x<=r.right&&drag.y>=r.top&&drag.y<=r.bottom;h.item.node.classList.toggle('gm-layout-target',over);if(over)drag.target=h.item})}
+function position(){if(!editing)return;
+  if(drag&&drag.moved){const edge=innerHeight-bar.offsetHeight-40;window.scrollBy(0,drag.y>edge?12:drag.y<40?-12:0);targetAtPointer()}
+  handles.forEach(({button,item})=>{const r=item.node.getBoundingClientRect();button.hidden=!visible(item.node)||r.bottom<0||r.top>innerHeight-bar.offsetHeight||r.right<0||r.left>=innerWidth;
+  if(drag?.button===button){button.hidden=false;button.style.left=Math.max(4,Math.min(innerWidth-button.offsetWidth-4,drag.x-8))+'px';button.style.top=Math.max(0,drag.y-8)+'px';return}
+  if(!button.hidden){button.style.left=Math.max(4,Math.min(innerWidth-button.offsetWidth-4,r.left+4))+'px';button.style.top=Math.max(0,r.top+4)+'px'}});frame=requestAnimationFrame(position)}
+function edit(on){editing=on;bar.hidden=!on;toggle.setAttribute('aria-pressed',String(on));document.body.classList.toggle('gm-layout-edit',on);cancelAnimationFrame(frame);clearDrag();
+  if(on){refresh();buildHandles();position()}else{layer.replaceChildren();handles=[];toggle.focus();if(phone.matches)window.scrollTo(0,0)}}
+toggle.onclick=()=>edit(!editing);done.onclick=()=>edit(false);select.onchange=()=>{refresh();buildHandles()};
+reset.onclick=()=>{saved={};store.set(key(),saved);refresh();buildHandles();status.textContent='Default layout restored for this page and screen size.'};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&editing)edit(false)});
+phone.addEventListener('change',()=>{read();refresh();if(editing)buildHandles()});
+read();refresh();
+// Live cards can arrive after startup; observe content only, not our order styles.
+let pending=false;new MutationObserver(()=>{if(pending)return;pending=true;queueMicrotask(()=>{pending=false;refresh();if(editing&&!drag){const items=groups[Number(select.value)]?.items||[];if(items.length!==handles.length||items.some((p,i)=>p.node!==handles[i].item.node))buildHandles()}})}).observe(document.querySelector('.app')||document.querySelector('main'),{childList:true,subtree:true});
 })();
