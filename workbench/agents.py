@@ -2,7 +2,8 @@
 how to read its JSON events, which models and effort levels it offers, and how
 much of its subscription allowance is left. Logins belong to the user; this
 module only reads what the CLIs saved after the user signed in."""
-import json,os,pathlib,re,shlex,time,urllib.request
+import hashlib,json,math,os,pathlib,re,shlex,threading,time,urllib.error,urllib.request
+from email.utils import parsedate_to_datetime
 
 HOME=pathlib.Path(os.environ.get('HOME','/home/agent'))
 BIN=pathlib.Path(os.environ.get('AGENT_BIN','/opt/tools/bin'))
@@ -124,6 +125,9 @@ class Claude(Agent):
     id,name,kind='claude','Claude','cloud'
     LEVELS=['low','medium','high','xhigh','max']
     _usage=(0,None)
+    _usage_until=0
+    _usage_token=None
+    _usage_lock=threading.Lock()
     def credentials(self):
         try:return json.loads((HOME/'.claude'/'.credentials.json').read_text()).get('claudeAiOauth') or {}
         except (OSError,ValueError):return {}
@@ -167,22 +171,45 @@ class Claude(Agent):
         if name in ('TodoWrite','TaskCreate','TaskUpdate'):return {'type':'tool','label':'Updated its plan','detail':''}
         return {'type':'tool','label':'Used '+name,'detail':''}
     def usage(self):
-        # The same allowance figures Claude Code's /usage shows, read with your own sign-in.
-        checked,cached=Claude._usage
-        if time.time()-checked<60:return cached
+        with Claude._usage_lock:return self._read_usage()
+    def _read_usage(self):
+        # A failed refresh must not silently erase the last real reading or hammer a limited endpoint.
         token=self.credentials().get('accessToken')
-        result=None
-        if token:
+        identity=hashlib.sha256(token.encode()).digest() if token else None
+        if identity!=Claude._usage_token:
+            Claude._usage=(0,None);Claude._usage_until=0;Claude._usage_token=identity
+        now=time.time();checked,cached=Claude._usage
+        if now<Claude._usage_until:return cached
+        delay=60;windows=[];reason='Claude has not reported usage limits.'
+        if not token:reason='Sign in to Claude to read usage.'
+        else:
             try:
                 data=get_json('https://api.anthropic.com/api/oauth/usage',{'Authorization':'Bearer '+token,'anthropic-beta':'oauth-2025-04-20','User-Agent':'grevmind-workbench'},timeout=5)
-                windows=[]
                 for key,label in (('five_hour','5h'),('seven_day','week')):
-                    window=data.get(key)
-                    if isinstance(window,dict) and window.get('utilization') is not None:
-                        windows.append({'label':label,'used':round(float(window['utilization'])),'resets_at':window.get('resets_at')})
-                result={'windows':windows,'checked':time.time()} if windows else None
-            except Exception:result=None
-        Claude._usage=(time.time(),result)
+                    window=data.get(key) if isinstance(data,dict) else None
+                    if not isinstance(window,dict) or window.get('utilization') is None:continue
+                    try:used=float(window['utilization'])
+                    except (TypeError,ValueError):continue
+                    if not math.isfinite(used) or not 0<=used<=100:continue
+                    windows.append({'label':label,'used':round(used),'resets_at':window.get('resets_at')})
+            except urllib.error.HTTPError as error:
+                if error.code==429:
+                    reason='Claude is limiting usage checks. Retrying automatically.';delay=300
+                    retry=(error.headers or {}).get('Retry-After')
+                    if retry:
+                        try:delay=float(retry)
+                        except (TypeError,ValueError):
+                            try:delay=parsedate_to_datetime(retry).timestamp()-now
+                            except (TypeError,ValueError,OverflowError):delay=300
+                        delay=max(60,delay) if math.isfinite(delay) else 300
+                elif error.code in (401,403):reason='Claude rejected the usage sign-in. Sign in to Claude again.'
+                else:reason='Claude usage is temporarily unavailable. Retrying automatically.'
+            except Exception:reason='Could not reach Claude usage. Retrying automatically.'
+        if windows:result={'windows':windows,'checked':now}
+        elif cached and cached.get('windows'):
+            result={**cached,'stale':True,'reason':reason}
+        else:result={'windows':[],'reason':reason}
+        Claude._usage=(now,result);Claude._usage_until=now+delay
         return result
 
 class Local(Agent):

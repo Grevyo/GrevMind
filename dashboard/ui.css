@@ -93,21 +93,21 @@
 }
 
 /* Allowance charts use local SVG; missing readings are never shown as zero. */
-#usage{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:8px 16px;max-height:38vh;overflow-y:auto;min-height:0}
-.gm-allowance{--allowance-colour:#5b8cff;--allowance-inner:#b2caff;--allowance-track:#5b8cff26;--allowance-tint:#5b8cff09;container-type:inline-size;min-width:0;padding:10px;border:1px solid var(--allowance-colour);border-top-width:3px;background:linear-gradient(var(--allowance-tint),var(--allowance-tint)),var(--panel-solid);color:var(--ink);font:12px/1.4 system-ui,sans-serif;text-align:center}
-.gm-allowance[data-agent=codex]{--allowance-colour:#10b981;--allowance-inner:#9ce8c9;--allowance-track:#10b98126;--allowance-tint:#10b9810b}
-.gm-allowance[data-agent=claude]{--allowance-colour:#e07a50;--allowance-inner:#f5c5ae;--allowance-track:#e07a5026;--allowance-tint:#e07a500b}
-.gm-allowance-heading{display:flex;flex-direction:column;align-items:center;gap:5px;margin-bottom:8px;font-size:14px;color:var(--allowance-inner)}
-.gm-upgrade{font:12px/1.4 system-ui,sans-serif;padding:3px 8px;border:1px solid var(--allowance-colour);background:var(--raise);color:var(--ink);text-decoration:none}
-.gm-upgrade:disabled{color:var(--muted);cursor:not-allowed}
-.gm-allowance-windows{display:grid;grid-template-areas:'hourly' 'chart' 'weekly';justify-items:center;align-items:center;gap:6px}
+#usage{display:grid;grid-template-columns:minmax(0,1fr);gap:0;padding:0 16px;max-height:34vh;overflow-y:auto;min-height:0;border-bottom:1px solid var(--line2);background:#ffffff02;flex:none}
+.gm-allowance{--allowance-colour:#5b8cff;--allowance-inner:#b2caff;--allowance-track:#5b8cff26;min-width:0;padding:10px 0;border:0;background:none;color:var(--ink);font:11px/1.4 system-ui,sans-serif;text-align:center}
+.gm-allowance[data-agent=codex]{--allowance-colour:#10b981;--allowance-inner:#9ce8c9;--allowance-track:#10b98126}
+.gm-allowance[data-agent=claude]{--allowance-colour:#e07a50;--allowance-inner:#f5c5ae;--allowance-track:#e07a5026}
+#usage>.gm-allowance+.gm-allowance{border-top:1px solid var(--line)}
+.gm-allowance-heading{display:flex;justify-content:center;align-items:center;gap:6px;margin-bottom:6px;font-size:13px;color:var(--allowance-inner)}
+.gm-allowance-heading::before{content:'';width:6px;height:6px;background:var(--allowance-colour)}
+.gm-allowance-windows{display:grid;grid-template-areas:'hourly chart weekly';grid-template-columns:minmax(0,1fr) 64px minmax(0,1fr);justify-items:center;align-items:center;gap:8px}
 .gm-allowance-window{min-width:0;width:100%}.gm-allowance-window.hourly{grid-area:hourly}.gm-allowance-window.weekly{grid-area:weekly}
-.gm-allowance-chart{grid-area:chart;display:block;width:96px;height:96px;max-width:100%}
+.gm-allowance-chart{grid-area:chart;display:block;width:64px;height:64px;max-width:100%}
 .gm-allowance-text{display:flex;flex-direction:column;align-items:center;min-width:0;overflow-wrap:anywhere}
 .gm-allowance-text>b,.gm-ring-label{color:var(--allowance-colour)}.weekly .gm-allowance-text>b,.weekly .gm-ring-label{color:var(--allowance-inner)}
-.gm-ring-label{font-size:10px;margin-bottom:3px}.gm-allowance-text>span,.gm-allowance-note{color:var(--muted)}
-.gm-allowance-reset{font-size:13px;color:var(--ink);margin-top:3px;font-variant-numeric:tabular-nums}
-.gm-allowance-note{display:block;font-size:10px;margin-top:7px;overflow-wrap:anywhere}.gm-local-usage{grid-column:1/-1;text-align:center}
-@container(min-width:300px){.gm-allowance-windows{grid-template-areas:'hourly chart weekly';grid-template-columns:minmax(0,1fr) 96px minmax(0,1fr)}}
-@media(max-width:1100px){#usage{grid-template-columns:1fr}}
-@media(max-width:420px){.gm-allowance-reset{font-size:12px}.gm-allowance{padding:8px}}
+.gm-ring-label{font-size:10px}.gm-allowance-text>span,.gm-allowance-note{color:var(--muted)}
+.gm-allowance-reset{font-size:12px;color:var(--ink);margin-top:2px;font-variant-numeric:tabular-nums}
+.gm-allowance-note{display:block;font-size:10px;margin-top:5px;overflow-wrap:anywhere}.gm-allowance-notice{display:block;color:var(--warn);font-size:11px;margin-top:6px}
+.gm-local-usage{grid-column:1/-1;text-align:center;padding:5px 0;color:var(--muted)}
+#code>.agent{padding:8px 0}#code .gm-allowance{padding:0}
+@media(max-width:820px){.app>main>#log,.app>main>form,.app>main>.top{padding-left:16px;padding-right:16px}}

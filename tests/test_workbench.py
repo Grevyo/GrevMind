@@ -19,6 +19,59 @@ CLAUDE_SIGNED_OUT=[{'type':'assistant','message':{'content':[{'type':'text','tex
 
 def parsed(agent,lines):return [event for line in lines for event in agent.parse(line)]
 
+class ClaudeUsageTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        self.agent=agents.Claude()
+        for field,value in [('_usage',(0,None)),('_usage_until',0),('_usage_token',None)]:
+            mock=patch.object(agents.Claude,field,value);mock.start();self.addCleanup(mock.stop)
+        self.clock=patch.object(agents.time,'time',return_value=1000);self.now=self.clock.start();self.addCleanup(self.clock.stop)
+        self.auth=patch.object(agents.Claude,'credentials',return_value={'accessToken':'fixture-token'});self.credentials=self.auth.start();self.addCleanup(self.auth.stop)
+        mock=patch.object(agents,'get_json');self.fetch=mock.start();self.addCleanup(mock.stop)
+    def error(self,code,headers=None):
+        return agents.urllib.error.HTTPError('https://example.test',code,'private response must not be exposed',headers or {},None)
+    def test_limited_without_reading_backs_off_and_explains(self):
+        self.fetch.side_effect=self.error(429)
+        first=self.agent.usage();self.assertEqual(first['windows'],[]);self.assertIn('limiting',first['reason'])
+        self.now.return_value=1299;self.assertEqual(self.agent.usage(),first);self.assertEqual(self.fetch.call_count,1)
+        self.now.return_value=1301;self.agent.usage();self.assertEqual(self.fetch.call_count,2)
+        self.assertNotIn('private',str(first))
+    def test_last_good_is_stale_until_success_and_keeps_timestamp(self):
+        good={'five_hour':{'utilization':25,'resets_at':'2099-01-01T00:00:00Z'},'seven_day':{'utilization':80}}
+        self.fetch.return_value=good;first=self.agent.usage()
+        self.now.return_value=1061;self.fetch.side_effect=self.error(429,{'Retry-After':'600'})
+        stale=self.agent.usage();self.assertTrue(stale['stale']);self.assertEqual(stale['checked'],1000);self.assertEqual(stale['windows'],first['windows'])
+        self.now.return_value=1500;self.agent.usage();self.assertEqual(self.fetch.call_count,2)
+        self.now.return_value=1662;self.fetch.side_effect=None
+        fresh=self.agent.usage();self.assertNotIn('stale',fresh);self.assertNotIn('reason',fresh);self.assertEqual(fresh['checked'],1662)
+    def test_http_date_retry_after_and_sign_in_errors(self):
+        from email.utils import formatdate
+        self.fetch.side_effect=self.error(429,{'Retry-After':formatdate(1600,usegmt=True)})
+        self.agent.usage();self.assertEqual(agents.Claude._usage_until,1600)
+        self.now.return_value=1601;self.fetch.side_effect=self.error(401)
+        result=self.agent.usage();self.assertEqual(result['windows'],[]);self.assertIn('Sign in',result['reason'])
+    def test_changed_sign_in_does_not_reuse_another_reading(self):
+        self.fetch.return_value={'five_hour':{'utilization':20}};self.agent.usage()
+        self.credentials.return_value={'accessToken':'different-fixture'};self.fetch.side_effect=TimeoutError()
+        result=self.agent.usage();self.assertEqual(result['windows'],[]);self.assertNotIn('checked',result)
+        self.credentials.return_value={};self.assertIn('Sign in',self.agent.usage()['reason']);self.assertEqual(self.fetch.call_count,2)
+    def test_bad_or_partial_readings_never_invent_zero(self):
+        self.fetch.return_value={'five_hour':{'utilization':'bad'},'seven_day':{'utilization':0}}
+        result=self.agent.usage();self.assertEqual(result['windows'],[{'label':'week','used':0,'resets_at':None}])
+        self.now.return_value=1061;self.fetch.return_value={'five_hour':{'utilization':float('nan')}}
+        self.assertTrue(self.agent.usage()['stale'])
+    def test_simultaneous_polls_share_one_request(self):
+        from concurrent.futures import ThreadPoolExecutor
+        def reply(*args,**kwargs):
+            time.sleep(.03);return {'five_hour':{'utilization':25}}
+        self.fetch.side_effect=reply
+        with ThreadPoolExecutor(max_workers=4) as pool:results=list(pool.map(lambda _:self.agent.usage(),range(4)))
+        self.assertEqual(self.fetch.call_count,1);self.assertTrue(all(r==results[0] for r in results))
+    def test_stale_exhaustion_does_not_put_studio_workers_to_sleep(self):
+        from unittest.mock import patch
+        with patch.object(agents,'AGENTS',{'claude':self.agent}),patch.object(agents,'local_workers',return_value=[]),patch.object(server,'projects',return_value=[]),patch.object(self.agent,'usage',return_value={'stale':True,'windows':[{'used':100}]}):
+            self.assertTrue(all(w['state']=='idle' for w in server.workers()))
+
 class ParserTests(unittest.TestCase):
     def test_codex_events_become_chat_tools_and_session(self):
         events=parsed(agents.Codex(),CODEX_LINES)

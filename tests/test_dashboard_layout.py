@@ -156,7 +156,7 @@ class DashboardLayoutTests(unittest.TestCase):
                     self.assertIn('65% used · 35% remaining',claude.inner_text())
                     self.assertIn('100% used · 0% remaining',claude.inner_text())
                     self.assertIn('Resets in 1h',codex.inner_text());self.assertIn('Weekly limit',codex.inner_text())
-                    self.assertTrue(codex.get_by_role('button',name='Upgrade').is_disabled())
+                    self.assertEqual(codex.get_by_role('button',name='Upgrade').count(),0)
                     self.assertEqual(codex.locator('svg').count(),1)
                     for card in [codex,claude]:
                         outer=card.locator('circle[data-window="5h"][data-part="used"]')
@@ -166,7 +166,7 @@ class DashboardLayoutTests(unittest.TestCase):
                         ring=card.locator('svg').bounding_box();bounds=card.bounding_box()
                         self.assertAlmostEqual(ring['x']+ring['width']/2,bounds['x']+bounds['width']/2,delta=1)
                         self.assertEqual(card.evaluate('(e)=>getComputedStyle(e).textAlign'),'center')
-                    self.assertNotEqual(codex.evaluate('(e)=>getComputedStyle(e).borderTopColor'),claude.evaluate('(e)=>getComputedStyle(e).borderTopColor'))
+                    self.assertNotEqual(codex.locator('.gm-allowance-heading').evaluate('(e)=>getComputedStyle(e).color'),claude.locator('.gm-allowance-heading').evaluate('(e)=>getComputedStyle(e).color'))
                     self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width)
         self.usage_team[0]['usage']=None
         self.usage_team[1]['usage']['windows'][0].update(used=None,resets_at=now-60)
@@ -183,13 +183,26 @@ class DashboardLayoutTests(unittest.TestCase):
             self.assertIn('5-hour limit',card.inner_text());self.assertIn('Weekly limit',card.inner_text())
             self.assertEqual(card.locator('.gm-allowance-text').filter(has_text='Usage unavailable').count(),2)
         self.assertEqual(self.errors,[])
-    def test_usage_upgrade_validation_and_live_countdown(self):
+    def test_usage_failure_reason_and_last_known_state_on_both_pages(self):
+        self.usage_team=[{'id':'claude','name':'Claude','kind':'cloud','ready':True,'models':[],
+                         'usage':{'windows':[],'reason':'Claude is limiting usage checks. Retrying automatically.'}}]
+        for path in ['/code#demo','/']:
+            for width in [1440,390]:
+                self.open(path,width);card=self.page.get_by_role('region',name='Claude usage')
+                self.assertIn('limiting usage checks',card.inner_text());self.assertEqual(card.locator('[data-part="used"]').count(),0)
+                self.assertNotIn('Upgrade',card.inner_text())
+        usage=self.usage_team[0]['usage'];usage.update(stale=True,checked=1000,windows=[{'label':'5h','used':42}])
+        for path in ['/code#demo','/']:
+            self.open(path);card=self.page.get_by_role('region',name='Claude usage')
+            self.assertIn('Last known usage',card.inner_text());self.assertIn('42% used · 58% remaining',card.inner_text())
+            self.assertIn('Last reported',card.inner_text());self.assertIn('limiting usage checks',card.inner_text())
+        self.assertEqual(self.errors,[])
+    def test_no_upgrade_and_live_countdown(self):
         self.page.clock.install();self.open('/code')
         self.page.evaluate("""()=>{const u=document.getElementById('usage');u.replaceChildren(
           GM.allowance({id:'codex',name:'Codex',upgrade_url:'javascript:alert(1)'}),
           GM.allowance({id:'claude',name:'Claude',upgrade_url:'https://example.test/upgrade',usage:{windows:[{label:'5h',used:25,resets_at:Date.now()/1000+61}]}}))}""")
-        self.assertTrue(self.page.locator('[data-agent="codex"] button').is_disabled())
-        self.assertEqual(self.page.locator('[data-agent="claude"] a').get_attribute('href'),'https://example.test/upgrade')
+        self.assertEqual(self.page.locator('#usage button,#usage a').count(),0)
         self.assertIn('Resets in 2m',self.page.locator('[data-agent="claude"]').inner_text())
         self.page.clock.fast_forward(31000)
         self.assertIn('Resets in 1m',self.page.locator('[data-agent="claude"]').inner_text())

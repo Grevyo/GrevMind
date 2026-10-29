@@ -141,8 +141,10 @@ function codeView(team){
   if(!Array.isArray(team)){box.append(el('div','empty','Workbench not reachable'));team=[]}
   team=[...team];for(const [id,name] of [['codex','Codex'],['claude','Claude']])if(!team.some(a=>a.id===id))team.push({id,name,status:'Usage unavailable'});
   team.forEach(a=>{const row=el('div','agent'),top=el('div','top');
-    top.append(el('span','dot '+(a.working?'warn':a.ready?'ok':'dim')),el('b',null,a.name),el('span','sub',a.working?'working on '+a.working:a.status));row.append(top);
-    if(['codex','claude'].includes(a.id))row.append(GM.allowance(a));
+    if(['codex','claude'].includes(a.id)){
+      row.append(GM.allowance(a));
+      if(a.working)row.append(el('div','sub','Working on '+a.working));
+    }else{top.append(el('span','dot '+(a.working?'warn':a.ready?'ok':'dim')),el('b',null,a.name),el('span','sub',a.working?'working on '+a.working:a.status));row.append(top)}
     box.append(row)});
 }
 function chart(rows){

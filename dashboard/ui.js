@@ -125,11 +125,7 @@ function list(o){
 function allowance(agent){
   const box=el('section','gm-allowance');box.dataset.agent=agent.id;box.setAttribute('aria-label',agent.name+' usage');
   const heading=el('div','gm-allowance-heading');heading.append(el('b',null,agent.name));
-  // Only offer a destination supplied by the existing data; never guess a billing URL.
-  let url=null;try{const parsed=new URL(agent.upgrade_url);if(parsed.protocol==='https:'&&!parsed.username&&!parsed.password)url=parsed.href}catch(e){}
-  const upgrade=el(url?'a':'button','gm-upgrade','Upgrade');
-  if(url){upgrade.href=url;upgrade.target='_blank';upgrade.rel='noopener noreferrer'}else{upgrade.type='button';upgrade.disabled=true;upgrade.title='Upgrade link not available'}
-  heading.append(upgrade);box.append(heading);
+  box.append(heading);
   const windows=Array.isArray(agent.usage?.windows)?agent.usage.windows:[];
   const grid=el('div','gm-allowance-windows'),ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
   svg.setAttribute('viewBox','0 0 108 108');svg.setAttribute('aria-hidden','true');svg.classList.add('gm-allowance-chart');grid.append(svg);
@@ -147,7 +143,9 @@ function allowance(agent){
     if(Number.isFinite(timestamp)){reset.dataset.reset=String(timestamp);reset.title='Reset: '+new Date(timestamp).toLocaleString('en-GB')}else reset.textContent='Reset time unavailable';
     text.append(reset);row.append(text);grid.append(row)}
   box.append(grid);
-  if(!url)box.append(el('small','gm-allowance-note','Upgrade link not available'));
+  const reason=agent.usage?.reason||(!agent.ready&&agent.status?agent.status:'');
+  if(agent.usage?.stale)box.append(el('strong','gm-allowance-notice','Last known usage · refresh delayed'));
+  if(reason)box.append(el('small','gm-allowance-note',reason));
   const checked=agent.usage?.checked;if(typeof checked==='number'&&Number.isFinite(checked))box.append(el('small','gm-allowance-note','Last reported '+new Date(checked*1000).toLocaleString('en-GB')));
   updateResets(box);return box}
 function updateResets(root=document){root.querySelectorAll('.gm-allowance-reset[data-reset]').forEach(e=>{

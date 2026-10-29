@@ -381,6 +381,7 @@ dialog label{font-size:13px;color:var(--muted);display:grid;gap:4px}
 <aside id="studio" class="office drawer"><div class="office-heading">THE STUDIO <span><i></i>LIVE TEAM</span><button type="button" class="pane-btn" id="officeMin" aria-label="Minimise the office" title="Minimise">&#8249;</button></div><div class="office-viewport" aria-label="Team office"><svg id="office" viewBox="0 0 240 160" role="group" aria-label="The team's office"></svg></div><div class="office-legend"><span><b>⌨</b> working</span><span><b>?</b> needs you</span><span><b>z</b> asleep</span><span><b>·</b> free</span></div><div id="officeNote" role="status"></div><div id="officeTooltip" class="office-tooltip" hidden></div></aside>
 <main>
   <div class="top" id="top" hidden><h2 id="title"></h2><button class="ghost" id="shipBtn" type="button" hidden title="Test this project's latest checkpoint and put it live">Ship it</button><button class="ghost" id="notesBtn">Notes</button></div>
+  <div class="usage" id="usage" aria-label="Team usage"></div>
   <div id="log"><div class="wrap" id="msgs"></div></div>
   <form id="form" hidden>
     <div class="composer">
@@ -394,7 +395,6 @@ dialog label{font-size:13px;color:var(--muted);display:grid;gap:4px}
       </div>
     </div>
   </form>
-  <div class="usage" id="usage"></div>
 </main>
 <div class="notes" id="notes" hidden>
   <section><h3>Brief <button class="ghost" id="saveBrief" type="button">Save</button></h3><textarea id="brief" spellcheck="true"></textarea><div class="status" id="briefStatus"></div></section>

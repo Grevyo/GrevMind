@@ -559,7 +559,7 @@ def workers():
         ready,status=agent.ready()
         try:usage=agent.usage() if ready else None
         except Exception:usage=None
-        spent=bool(usage and any(window['used']>=100 for window in usage['windows']))
+        spent=bool(usage and not usage.get('stale') and any(window['used']>=100 for window in usage['windows']))
         for model in agent.models():
             state,project=task(agent.id,model['id'])
             if not state:state='sleep' if spent or not ready else 'idle'
