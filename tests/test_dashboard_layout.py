@@ -224,7 +224,7 @@ class DashboardLayoutTests(unittest.TestCase):
                 self.open('/code#demo',width)
                 dialogs=[];self.page.on('dialog',lambda d:(dialogs.append(d.type),d.dismiss()))
                 self.page.locator('#shipBtn').click();self.assertTrue(self.page.locator('#shipBox').is_visible())
-                self.assertIn('Checkpoint example',self.page.locator('#shipCommits').inner_text())
+                expect(self.page.locator('#shipCommits')).to_contain_text('Checkpoint example')
                 before=len(self.posts);self.page.locator('#shipClose').click();self.assertEqual(len(self.posts),before)
                 self.page.locator('#shipBtn').click();self.page.locator('#shipConfirm').click()
                 self.page.clock.fast_forward(3100);self.page.wait_for_timeout(150)
@@ -275,6 +275,25 @@ class DashboardLayoutTests(unittest.TestCase):
         self.assertIn('Fixture test failed',self.page.locator('#shipOutput').inner_text())
         self.assertEqual(self.page.locator('[data-stage="tests"] progress').get_attribute('value'),'0')
         self.assertFalse(self.page.locator('#shipReload').is_visible());self.assertEqual(self.errors,[])
+    def test_studio_fills_frame_without_stretching_or_letterboxing(self):
+        for width,height in [(1440,1000),(1280,720),(390,844),(320,667)]:
+            with self.subTest(width=width,height=height):
+                self.page.goto('about:blank');self.open('/code#demo',width)
+                self.page.set_viewport_size({'width':width,'height':height})
+                if width<=820:
+                    self.page.locator('#menu').click();self.page.locator('#studioBtn').click()
+                self.page.wait_for_timeout(250)
+                geometry=self.page.locator('#office').evaluate("""e=>{const r=e.getBoundingClientRect(),v=e.viewBox.baseVal,m=e.getScreenCTM();return {width:r.width,height:r.height,drawWidth:v.width*m.a,drawHeight:v.height*m.d,scaleX:m.a,scaleY:m.d}}""")
+                self.assertAlmostEqual(geometry['width'],geometry['drawWidth'],delta=1)
+                self.assertAlmostEqual(geometry['height'],geometry['drawHeight'],delta=1)
+                self.assertAlmostEqual(geometry['scaleX'],geometry['scaleY'],places=5)
+                if width>820:
+                    self.page.locator('#officeMin').click();self.assertIn('min',self.page.locator('#studio').get_attribute('class'))
+                    self.page.locator('#studio').click();self.assertNotIn('min',self.page.locator('#studio').get_attribute('class'))
+                else:
+                    self.page.locator('#officeMin').click();self.assertNotIn('open',self.page.locator('#studio').get_attribute('class'))
+                self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width)
+        self.assertEqual(self.errors,[])
     def test_corrupt_storage_and_escape_cancel(self):
         self.open('/chat');self.page.evaluate("localStorage.setItem('gm-ui-layout-v1-/chat-desktop','{bad')")
         self.page.reload();self.arrange('Main panels');self.page.keyboard.press('Escape')
