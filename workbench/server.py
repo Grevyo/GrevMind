@@ -282,12 +282,20 @@ class Job(threading.Thread):
             try:os.killpg(self.proc.pid,signal.SIGTERM)
             except ProcessLookupError:pass
 
+def asking(project,before):
+    """The worker whose question this request answers: the turn just before it ended with one. Its user event has the model and effort."""
+    earlier=[event for event in project.events if event.get('n',0)<before]
+    done=next((event for event in reversed(earlier) if event.get('type')=='done'),None)
+    if not done or not done.get('question') or done.get('agent')=='grevmind':return None
+    asked=next((event for event in reversed(earlier) if event.get('type')=='user' and event.get('agent')==done['agent']),None)
+    return asked and {'agent':done['agent'],'model':asked.get('model',''),'effort':asked.get('effort','')}
+
 class Route(Job):
     """A request to GrevMind: Gemma picks one worker and adds notes, or a cloud planner splits it
     into steps that wait for the user's approval."""
     def __init__(self,project,message,cloud=None):
         # cloud: {'effort','astra'} for Cloud mode, where only Opus, Astra and Sol work and a cloud model picks.
-        super().__init__(project);self.message=message;self.cloud=cloud;self.routing=not cloud;self.cleaned=''
+        super().__init__(project);self.message=message;self.cloud=cloud;self.routing=not cloud;self.cleaned='';self.named=[]
         self.request=project.add(type='user',agent='grevmind',text=message,**({'cloud':True} if cloud else {}))['n']
     def work(self):
         project=self.project;ensure_repo(project.dir)
@@ -297,11 +305,23 @@ class Route(Job):
         everyone=planner.available()
         workers=planner.cloud(everyone) if self.cloud else everyone
         if not workers:raise RuntimeError('None of Opus, Astra or Sol is free: sign in, or wait for an allowance to reset' if self.cloud else 'No worker is free: sign one in, or wait for an allowance to reset')
+        asked,word=planner.addressed(self.message)
+        wanted=next((w for w in everyone if w['id']==asked),None)
+        # An answer to a worker's question goes straight back to that worker, in its own words and its own session.
+        waiting=None if asked or planner.mentions(self.message) else asking(project,self.request)
+        back=waiting and next((w for w in everyone if w['agent']==waiting['agent'] and w['model']==waiting['model']),None)
+        if back:
+            self.routing=False;effort=waiting.get('effort','')
+            return self.hand(back,effort if effort in back['efforts'] else '',self.message,self.message,reason='Answering '+back['name']+"'s question, so it goes straight back to "+back['name']+'.')
+        # Parts handed to models by name (or more than one name): it becomes a plan with those steps given to them.
+        mentioned=planner.mentions(self.message)
+        named=[w for key,_ in mentioned for w in everyone if w['id']==key] if mentioned and (len(mentioned)>1 or mentioned[0][0]!=asked) else []
+        if named:wanted=None;workers=workers+[w for w in named if w not in workers]
         if self.cloud:
             judge=planner.picker(everyone);choice={}
             if judge:
-                self.note(judge[0]['name']+' is picking the right model')
-                try:choice=self.readonly(lambda:planner.cloud_triage(project.dir,agent_env(),self.message,brief,handoff,workers,*judge,note=self.note,hold=self.hold))
+                self.note(judge[0]['name']+(' is tidying the prompt for '+wanted['name'] if wanted else ' is picking the right model'))
+                try:choice=self.readonly(lambda:planner.cloud_triage(project.dir,agent_env(),self.message,brief,handoff,workers,*judge,note=self.note,hold=self.hold,asked=wanted,named=named))
                 except Exception:choice={}
                 if isinstance(choice,dict):self.cleaned=str(choice.get('task') or '').strip()[:20000]
             picked=planner.check(choice,workers)
@@ -317,6 +337,13 @@ class Route(Job):
             if not picked:
                 picked=planner.fallback(self.message,workers)
                 choice={'decision':'single','notes':'','reason':'GrevMind\'s own model '+by+', so it went by simple rules.' if by!='gemma' else 'GrevMind\'s pick was not available, so it went by simple rules.'}
+        # Named in the request: that model does it, whatever the picker thought.
+        if wanted:
+            effort=picked[1] if picked[0]['id']==wanted['id'] else ''
+            picked=wanted,(effort if effort in wanted['efforts'] else '');choice['decision']='single'
+            choice['reason']='You asked for '+wanted['name']+'.'+(' '+judge[0]['name']+' tidied the prompt.' if self.cloud and judge and self.cleaned else '')
+        elif asked and not named:choice['reason']=word+' isn\'t free right now (signed out or out of allowance), so: '+str(choice.get('reason') or '')
+        if named:choice['decision']='plan';self.named=named
         self.routing=False
         if self.stopped:return project.add(type='done',agent='grevmind',ok=False,stopped=True,seconds=round(time.time()-self.started))
         if choice.get('decision')=='plan' and self.plan(workers,brief,handoff):return
@@ -334,7 +361,7 @@ class Route(Job):
         if not picked:return False
         worker,effort=picked;folder=self.project.dir
         self.note(worker['name']+' is writing a plan')
-        request=(self.cleaned or self.message)+self.original()
+        request=(self.cleaned or self.message)+self.original()+(planner.assignment(self.named) if self.named else '')
         try:plan=planner.tidy(self.readonly(lambda:planner.write_plan(folder,agent_env(),request,brief,handoff,workers,worker,effort,note=self.note,hold=self.hold)),workers)
         except Exception as error:
             if not self.stopped:self.project.add(type='error',agent='grevmind',text='The plan could not be written ('+str(error)[:200]+'), so GrevMind picked one worker instead.')
@@ -343,7 +370,9 @@ class Route(Job):
         if self.cloud:
             for step in plan['steps']:
                 doer=next(w for w in workers if w['id']==step['worker']);step['effort']=planner.cloud_effort(doer,step['effort'],self.cloud)
-        event=self.project.add(type='plan',agent='grevmind',planner=worker['name'],request=self.message,status='waiting',**({'cloud':self.cloud} if self.cloud else {}),**plan)
+        extra={'cloud':self.cloud} if self.cloud else {}
+        if self.named:extra['named']=[w['id'] for w in self.named]
+        event=self.project.add(type='plan',agent='grevmind',planner=worker['name'],request=self.message,status='waiting',**extra,**plan)
         meta=self.project.meta();meta['plan']={'n':event['n'],'status':'waiting','done':[]};self.project.save_meta(meta)
         self.project.add(type='done',agent='grevmind',ok=True,plan=True,seconds=round(time.time()-self.started))
         return True
@@ -382,7 +411,7 @@ class PlanRun(Job):
         for index,step in enumerate(steps,1):
             if step['id'] in done:continue
             workers=planner.available()
-            if plan.get('cloud'):workers=planner.cloud(workers)
+            if plan.get('cloud'):workers=[w for w in workers if w['id'] in planner.CLOUD or w['id'] in plan.get('named',[])]
             picked=planner.check(step,workers);reason=''
             if not picked:
                 picked=planner.fallback(step['task'],workers)

@@ -265,6 +265,58 @@ class CloudModeTests(GrevMindTests):
         self.ask(project,'start',agent='grevmind-cloud',model='light',effort='',message='Make app.py')
         users=[event for event in project.events if event['type']=='user']
         self.assertIn('could not answer',users[1]['reason'])
+    def test_an_answer_goes_straight_back_to_the_worker_that_asked(self):
+        picks=[]
+        planner.cloud_triage=lambda *args,**kwargs:picks.append(1) or {'decision':'single','worker':'fake:','effort':'','reason':'Why.','notes':'','task':'Make app.py.'}
+        project=server.Project.get(server.create({'name':'Asked'}))
+        self.ask(project,'start',agent='grevmind-cloud',model='light',effort='',message='Make app.py')
+        self.assertTrue(project.events[-1]['question'])  # the fake worker always ends on a question
+        self.ask(project,'start',agent='grevmind-cloud',model='light',effort='',message='Docked, the whole page')
+        users=[event for event in project.events if event['type']=='user']
+        self.assertEqual(len(picks),1)
+        self.assertEqual((users[-1]['agent'],users[-1]['text']),('fake','Docked, the whole page'))
+        self.assertEqual(users[-1]['reason'],"Answering Fake's question, so it goes straight back to Fake.")
+    def test_a_model_named_in_the_request_gets_the_job(self):
+        self.assertEqual(planner.addressed('Astra: make the menu prettier'),('codex:gpt-6-astra','Astra'))
+        self.assertEqual(planner.addressed('@sol add tests')[0],'codex:gpt-6.1-sol')
+        self.assertEqual(planner.addressed('Opus 5.5 - fix this')[0],'claude:opus')
+        for text in ('Opus is great, use it','Solve this bug','Astrology page please'):self.assertEqual(planner.addressed(text),(None,''))
+        told=[]
+        def pick(*args,asked=None,**kwargs):
+            told.append(asked and asked['id'])
+            return {'decision':'plan','worker':'nobody:','effort':'','reason':'','notes':'','task':'Make app.py.'}
+        planner.cloud_triage=pick;saved=planner.addressed
+        try:
+            planner.addressed=lambda text:('fake:','Fake')
+            project=server.Project.get(server.create({'name':'Named'}))
+            self.ask(project,'start',agent='grevmind-cloud',model='light',effort='',message='Fake: make app.py')
+            users=[event for event in project.events if event['type']=='user']
+            self.assertEqual(told,['fake:']);self.assertEqual(users[1]['agent'],'fake')
+            self.assertEqual(users[1]['reason'],'You asked for Fake. Fake tidied the prompt.')
+            self.assertFalse([event for event in project.events if event['type']=='plan'])  # naming a model means no plan
+            planner.addressed=lambda text:('claude:opus','Opus')  # not signed in here
+            self.ask(project,'start',agent='grevmind-cloud',model='light',effort='',message='Opus: make app.py')
+            self.assertTrue([event for event in project.events if event['type']=='user'][-1]['reason'].startswith("Opus isn't free right now"))
+        finally:planner.addressed=saved
+    def test_a_model_named_part_way_through_gets_its_own_plan_step(self):
+        self.assertEqual(planner.mentions('I want this and that, but Astra: do the graphics'),[('codex:gpt-6-astra','Astra')])
+        self.assertEqual([k for k,_ in planner.mentions('Opus: build the API. @astra style it')],['claude:opus','codex:gpt-6-astra'])
+        for text in ('the ratio is 3:2','Use the Opus model to look'):self.assertEqual(planner.mentions(text),[])
+        told=[];asked=[]
+        planner.cloud_triage=lambda *args,named=(),**kwargs:told.append([w['id'] for w in named]) or {'decision':'single','worker':'fake:','effort':'','reason':'','notes':'','task':''}
+        def write(folder,env,request,*args,**kwargs):
+            asked.append(request)
+            return {'summary':'Two parts.','steps':[{'id':'a','title':'Logic','worker':'fake:','task':'Write app.py'},{'id':'b','title':'Graphics','worker':'fake:','after':['a'],'task':'Draw'}]}
+        planner.write_plan=write;saved=planner.mentions
+        try:
+            planner.mentions=lambda text:[('fake:','Fake')]
+            project=server.Project.get(server.create({'name':'Split'}))
+            self.ask(project,'start',agent='grevmind-cloud',model='light',effort='',message='Make the app, but Fake: draw the graphics')
+        finally:planner.mentions=saved
+        self.assertEqual(told,[['fake:']])
+        self.assertIn('gave parts of this to models by name: Fake (fake:)',asked[0])
+        plan=[event for event in project.events if event['type']=='plan'][0]
+        self.assertEqual(plan['named'],['fake:']);self.assertEqual(project.meta()['plan']['status'],'waiting')
     def test_cloud_efforts_pickers_and_fallback(self):
         def worker(key,used=0,efforts=('low','medium','high','xhigh')):
             agent,model=key.split(':');return {'id':key,'agent':agent,'model':model,'name':key,'efforts':list(efforts),'used':used}

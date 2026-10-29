@@ -16,6 +16,13 @@ CLOUD=('claude:opus','codex:gpt-6-astra','codex:gpt-6.1-sol')
 PICKERS=[('codex','gpt-6.1-sol','low'),('claude','sonnet','low')]
 RUNNING_LOW=80
 ASTRA='codex:gpt-6-astra'
+# "Astra: do this", "Opus 5.5 - do this" or "@sol do this" sends the job to that model.
+MODEL_NAMES={'astra':ASTRA,'sol':'codex:gpt-6.1-sol','terra':'codex:gpt-6.1-terra','luna':'codex:gpt-6-luna',
+             'opus':'claude:opus','sonnet':'claude:sonnet','haiku':'claude:haiku'}
+_NAME='('+'|'.join(MODEL_NAMES)+')'
+# Anywhere in the request, "Astra:" or "@astra" hands the part that follows to that model.
+MENTION=re.compile(r'(?:^|(?<=[\s.,;!?(]))(?:@'+_NAME+r'\b|'+_NAME+r'(?:\s*\d+(?:\.\d+)?)?\s*:)',re.I)
+ADDRESS=re.compile(r'\s*(?:@'+_NAME+r'\b[\s:,.-]*|'+_NAME+r'(?:\s*\d+(?:\.\d+)?)?\s*[:,\u2013\u2014-]\s*)',re.I)
 
 TRIAGE='''You are GrevMind's dispatcher for coding work. Choose who does the user's request.
 - Pick the cheapest worker that will do the job well, at the lowest effort that is enough.
@@ -24,7 +31,7 @@ TRIAGE='''You are GrevMind's dispatcher for coding work. Choose who does the use
 - Only hard, risky or design-heavy work gets a high-cost worker or high effort.
 - Avoid workers above 80% of an allowance unless nothing else fits. Prefer free workers when they are good enough and speed doesn't matter.
 - decision is "plan" only when the request is big and has clearly separate parts that suit different workers (for example a design part plus lots of routine code). Otherwise "single".
-- reason: one short sentence the user will read.
+- reason: one or two short sentences the user will read, saying why this worker and effort suit this request (what about the job made you choose it). Concerns about scope or the brief go in notes, not here.
 - notes: only things the worker could not get from the request itself: a constraint or preference from the brief, a warning from the handoff (something half done, a failing test, a file to leave alone), or how to check the work. At most 3 short bullets.
 - Never repeat or reword the request, and never just name the file the request already names. Most small jobs need no notes: leave notes empty then.'''
 
@@ -48,12 +55,13 @@ The user's request:
 {request}'''
 
 CLOUD_TRIAGE='''You pick which cloud model does the user's coding request, and tidy the request into a clear prompt for it. Do not change any files. Decide mostly from the text below; only look at a file or two if you need to name the right one, and keep it quick. Reply with only a JSON object, no prose and no code fences:
-{{"decision": "single or plan", "worker": "one worker id from the list", "effort": "one of that worker's efforts", "reason": "one short sentence the user will read", "task": "the tidied prompt", "notes": ""}}
+{{"decision": "single or plan", "worker": "one worker id from the list", "effort": "one of that worker's efforts", "reason": "why this model", "task": "the tidied prompt", "notes": ""}}
 How the user likes it:
 - Opus 5.5 (claude:opus) is the favourite: pick it for most work, small or large.
 - Astra 6 (codex:gpt-6-astra) is mainly for graphics: visuals, UI and styling, art, images, animation, shaders, 3D.
 - Sol 6.1 (codex:gpt-6.1-sol) when Opus is running low on allowance (above {low}% used), or for routine code where Opus isn't needed.
 - decision is "plan" only when the request is big and has clearly separate parts that suit different models (for example a graphics part for Astra and a logic part for Opus). Otherwise "single".
+- reason: one or two short sentences the user will read, saying why this model and effort suit this request (what about the job made you choose it, for example "Mostly animation and styling, which is Astra's strength"). Concerns about scope or the brief go in notes, not here.
 - task: the user's request rewritten as the best prompt for the chosen model, written to it as "you". Fix spelling and grammar, and make vague wording specific using the brief and handoff (name the page, file or feature when it is clear which). Set out the goal, what to change, anything to leave alone, and how to check it is done. Keep every requirement the user gave and add nothing they didn't ask for. If something is truly unclear, say so in the task rather than guessing. Keep small requests short.
 - notes: only things the worker could not get from the request itself (a constraint from the brief, a warning from the handoff). Usually leave it empty.
 
@@ -155,8 +163,30 @@ def picker(workers):
         if worker and worker.get('used',0)<RUNNING_LOW:return worker,(effort if effort in worker['efforts'] else '')
     return None
 
-def cloud_triage(folder,env,request,brief,handoff,workers,worker,effort,note=lambda text:None,hold=lambda process:None):
+def addressed(request):
+    """The worker id the user asked for by name at the start of the request, and the name as they wrote it."""
+    match=ADDRESS.match(request or '')
+    if not match:return None,''
+    word=match.group(1) or match.group(2)
+    return MODEL_NAMES[word.lower()],word
+
+def mentions(request):
+    """Every model the user handed part of the request to, in order: [(worker id, name as written)]."""
+    found=[]
+    for match in MENTION.finditer(request or ''):
+        word=match.group(1) or match.group(2);key=MODEL_NAMES[word.lower()]
+        if key not in [k for k,_ in found]:found.append((key,word))
+    return found
+
+def assignment(named):
+    """What the picker and planner are told when the user gave parts of the job to models by name."""
+    return ('\n\nThe user gave parts of this to models by name: '+'; '.join(w['name']+' ('+w['id']+')' for w in named)+
+            '. The part after each name (for example "Astra: ...") is that model\'s step and must go to it; plan the rest as usual.')
+
+def cloud_triage(folder,env,request,brief,handoff,workers,worker,effort,note=lambda text:None,hold=lambda process:None,asked=None,named=()):
     text=CLOUD_TRIAGE.format(low=RUNNING_LOW,workers=listing(workers),brief=agents.clip(brief,2500),handoff=agents.clip(handoff,2500),request=agents.clip(request,8000))
+    if named:text+=assignment(named)+' Keep each "Name:" part and its name in the tidied prompt, and set decision to "plan".'
+    elif asked:text+='\n\nThe user addressed this to '+asked['name']+' ('+asked['id']+') by name, so that model will do it: write the tidied prompt for it, leave the name off the front, and set worker to that id.'
     return ask(folder,env,worker,effort,text,note,hold,seconds=240)
 
 def cloud_fallback(request,workers):
