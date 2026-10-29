@@ -62,7 +62,7 @@ How the user likes it:
 - Sol 6.1 (codex:gpt-6.1-sol) when Opus is running low on allowance (above {low}% used), or for routine code where Opus isn't needed.
 - decision is "plan" only when the request is big and has clearly separate parts that suit different models (for example a graphics part for Astra and a logic part for Opus). Otherwise "single".
 - reason: one or two short sentences the user will read, saying why this model and effort suit this request (what about the job made you choose it, for example "Mostly animation and styling, which is Astra's strength"). Concerns about scope or the brief go in notes, not here.
-- task: the user's request rewritten as the best prompt for the chosen model, written to it as "you". Fix spelling and grammar, and make vague wording specific using the brief and handoff (name the page, file or feature when it is clear which). Set out the goal, what to change, anything to leave alone, and how to check it is done. Keep every requirement the user gave and add nothing they didn't ask for. If something is truly unclear, say so in the task rather than guessing. Keep small requests short.
+- task: the user's request rewritten as the best prompt for the chosen model, written to it as "you". Fix spelling and grammar, and make vague wording specific using the brief and handoff (name the page, file or feature when it is clear which). Set out the goal, what to change, anything to leave alone, and how to check it is done. Keep every requirement the user gave and add nothing they didn't ask for. Where a detail is unclear, choose the sensible option and tell the model to go ahead with it and say what it chose; only tell it to ask first when a wrong guess would be costly or hard to undo. Keep small requests short.
 - notes: only things the worker could not get from the request itself (a constraint from the brief, a warning from the handoff). Usually leave it empty.
 
 Workers (use these ids exactly):
@@ -183,11 +183,21 @@ def assignment(named):
     return ('\n\nThe user gave parts of this to models by name: '+'; '.join(w['name']+' ('+w['id']+')' for w in named)+
             '. The part after each name (for example "Astra: ...") is that model\'s step and must go to it; plan the rest as usual.')
 
-def cloud_triage(folder,env,request,brief,handoff,workers,worker,effort,note=lambda text:None,hold=lambda process:None,asked=None,named=()):
+def cloud_triage(folder,env,request,brief,handoff,workers,worker,effort,note=lambda text:None,hold=lambda process:None,asked=None,named=(),settings=None):
     text=CLOUD_TRIAGE.format(low=RUNNING_LOW,workers=listing(workers),brief=agents.clip(brief,2500),handoff=agents.clip(handoff,2500),request=agents.clip(request,8000))
     if named:text+=assignment(named)+' Keep each "Name:" part and its name in the tidied prompt, and set decision to "plan".'
     elif asked:text+='\n\nThe user addressed this to '+asked['name']+' ('+asked['id']+') by name, so that model will do it: write the tidied prompt for it, leave the name off the front, and set worker to that id.'
+    fixed=efforts_note(settings or {})
+    if fixed:text+='\n\n'+fixed
     return ask(folder,env,worker,effort,text,note,hold,seconds=240)
+
+def efforts_note(settings):
+    """What the picker is told about efforts the user has already set, so its reason doesn't promise a different one."""
+    rules=[]
+    if settings.get('astra')!='same':rules.append('Astra 6 always runs on Light')
+    if settings.get('effort'):rules.append(('the other models' if rules else 'every model')+' run at '+settings['effort']+' effort')
+    if not rules:return ''
+    return 'The user has set the effort: '+' and '.join(rules)+'. Your effort pick is ignored there, so don\'t mention effort in the reason.'
 
 def cloud_fallback(request,workers):
     """When the picker can't answer: Opus unless it is running low, then Sol, then Astra."""

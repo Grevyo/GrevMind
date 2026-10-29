@@ -297,6 +297,7 @@ details.steps summary::before{content:"›";transition:transform .15s;display:in
 .err{margin:0 0 14px 42px;color:var(--bad);font-size:13px;background:#f8717110;border:1px solid #f8717133;border-radius:10px;padding:8px 12px;white-space:pre-wrap}
 .done{margin:-6px 0 18px 42px;font-size:12px;color:var(--dim)}
 .ask{margin:-8px 0 18px 42px;font-size:13px;color:var(--warn)}
+.choices{display:flex;flex-wrap:wrap;gap:8px;margin:-10px 0 18px 42px}.choices button{text-align:left}.choices button.chosen{border-color:var(--warn);color:var(--warn)}.choices button:disabled:not(.chosen){opacity:.45}
 .working{display:flex;align-items:center;gap:10px;margin:0 0 16px;color:var(--muted);font-size:13px}
 .typing{display:inline-flex;gap:4px}.typing i{width:6px;height:6px;border-radius:50%;background:var(--muted);animation:blink 1.2s infinite}
 .typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}
@@ -368,7 +369,7 @@ dialog label{font-size:13px;color:var(--muted);display:grid;gap:4px}
   #studio{left:auto;right:0;transform:translateX(100%);width:min(84vw,420px)!important;border-left:1px solid var(--line)}
   .phone-only{display:inline-block}#sideMin{display:none}
   .cards{grid-template-columns:1fr}#log{padding:16px 12px 8px}form{padding:6px 10px 8px}.top{padding:8px 12px}
-  details.steps,.card,.err,.done,.ask{margin-left:0}select{max-width:130px}
+  details.steps,.card,.err,.done,.ask,.choices{margin-left:0}select{max-width:130px}
 }
 </style><link rel="stylesheet" href="/ui.css"></head>
 <body>
@@ -484,8 +485,11 @@ function nearBottom(){const log=$('log');return log.scrollHeight-log.scrollTop-l
 function scroll(){const log=$('log');log.scrollTop=log.scrollHeight}
 
 // Timeline
+let choices=null;
 function show(e){const wrap=$('msgs');const who=member(e.agent);
   if(e.type!=='tool')lastBlock=null;
+  // Once anything newer arrives, an earlier question's choices are spent.
+  if(choices){choices.querySelectorAll('button').forEach(x=>x.disabled=true);choices=null}
   if(e.type==='created'){wrap.append(el('div','sys',e.text+' · '+new Date(e.t*1000).toLocaleString()));return}
   if(e.type==='user'&&e.by==='grevmind'){wrap.append(routed(e,who));stepNow=e.step||null;return}
   if(e.type==='plan'){wrap.append(planCard(e));return}
@@ -498,7 +502,7 @@ function show(e){const wrap=$('msgs');const who=member(e.agent);
     const effort=e.effort?((used&&used.efforts.find(x=>x.id===e.effort))||{name:e.effort}).name:'';
     b.append(el('div','to','to '+who.name+(model?' · '+model:'')+(effort?' · '+effort:'')),document.createTextNode(e.text));m.append(b);wrap.append(m);return}
   if(e.type==='text'){const m=el('div','msg');const body=el('div','body');const name=el('div','who',who.name);name.style.color=COLORS[e.agent];
-    body.append(name,markdown(e.text));m.append(avatar(e.agent),body);wrap.append(m);return}
+    body.append(name,markdown(e.text.replace(/^\s*(?:[-*]\s*)?\**option\**\s*:.*$/gim,'').trim()));m.append(avatar(e.agent),body);wrap.append(m);return}
   if(e.type==='tool'){
     if(!lastBlock||lastBlock.agent!==e.agent){const d=el('details','steps');d.append(el('summary'));wrap.append(d);lastBlock={agent:e.agent,box:d,count:0}}
     const step=el('div','step'+(e.failed?' fail':''),e.label);
@@ -523,7 +527,12 @@ function show(e){const wrap=$('msgs');const who=member(e.agent);
   if(e.type==='done'){
     if(stepNow&&e.ok&&plans[stepNow.plan])plans[stepNow.plan].done(stepNow.id);stepNow=null;
     wrap.append(el('div','done',e.stopped?'Stopped '+who.name+' after '+ago(e.seconds):who.name+(e.ok?' finished in ':' gave up after ')+ago(e.seconds)));
-    if(e.question)wrap.append(el('div','ask','✋ '+who.name+' has a question for you'))}}
+    if(e.question)wrap.append(el('div','ask','✋ '+who.name+' has a question for you: '+(e.options?'pick one, or type your own answer below':'reply below')+' and it goes straight back to '+who.name));
+    // The choices the worker offered: one click sends it as the answer.
+    if(e.options){const row=el('div','choices');
+      e.options.forEach(text=>{const b=el('button','ghost',text);b.type='button';
+        b.onclick=()=>{if(running)return;row.querySelectorAll('button').forEach(x=>x.disabled=true);b.classList.add('chosen');$('box').value=text;grow();$('form').requestSubmit()};row.append(b)});
+      wrap.append(row);choices=row}}}
 function modelName(who,e){const used=who.models.find(x=>x.id===(e.model||''));const effort=e.effort&&used?(used.efforts.find(x=>x.id===e.effort)||{name:e.effort}).name:e.effort;
   return [(used&&(used.short||used.name))||e.model||'',effort||''].filter(Boolean).join(' · ')}
 function routed(e,who){const box=el('div','route');const line=el('div');

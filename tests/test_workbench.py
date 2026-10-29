@@ -265,6 +265,10 @@ class CloudModeTests(GrevMindTests):
         self.ask(project,'start',agent='grevmind-cloud',model='light',effort='',message='Make app.py')
         users=[event for event in project.events if event['type']=='user']
         self.assertIn('could not answer',users[1]['reason'])
+    def test_a_question_s_choices_become_options(self):
+        said='Which pages?\nOption: Code only\n- **Option:** All pages\nOption: Chat and Code\nOption: d\nOption: e'
+        self.assertEqual(server.options(said),['Code only','All pages','Chat and Code','d'])
+        self.assertEqual(server.options('Done. Option is fine: no list here?'),[])
     def test_an_answer_goes_straight_back_to_the_worker_that_asked(self):
         picks=[]
         planner.cloud_triage=lambda *args,**kwargs:picks.append(1) or {'decision':'single','worker':'fake:','effort':'','reason':'Why.','notes':'','task':'Make app.py.'}

@@ -138,7 +138,13 @@ The user's message to you:
 Rules:
 - Work inside this folder. Don't commit, push or rewrite git history: GrevMind saves a checkpoint of your changes when you finish.
 - Before you finish, update .grevmind/handoff.md for the next agent: what you did, what's left, files changed, tests run and their results, and the exact next step. Keep it short and replace anything stale.
-- If you need the user to decide something, finish with one clear question.'''
+- Don't stop to ask about details you can sensibly choose yourself: pick, do the work, and say what you picked so the user can change it. Only finish with a question, one clear one, when you can't go on without the user's decision.
+- When you do ask, end with 2 to 4 short choices the user can click, each on its own line as "Option: <choice>", your recommendation first.'''
+
+OPTION=re.compile(r'^\s*(?:[-*]\s*)?\**option\**\s*:\s*(.+?)\s*$',re.I|re.M)
+def options(said):
+    """The choices a worker offered under its question ("Option: ..." lines), for the chat to show as buttons."""
+    return [choice.strip('*_ ')[:120] for choice in OPTION.findall(said or '')][:4]
 
 def agent_env():
     env={key:value for key,value in os.environ.items() if not key.startswith('WORKBENCH_')}
@@ -182,7 +188,7 @@ class Run(threading.Thread):
         saved=checkpoint(project,agent,base,self.title)
         if saved:project.add(type='checkpoint',agent=agent.id,**saved)
         done=self.result=project.add(type='done',agent=agent.id,ok=ok and not self.stopped,stopped=self.stopped,seconds=round(time.time()-self.started),
-                         question=bool(ok and said.rstrip().endswith('?')),tokens=self.tokens)
+                         question=bool(ok and (said.rstrip().endswith('?') or options(said))),tokens=self.tokens,**({'options':options(said)} if ok and options(said) else {}))
         meta=project.meta();meta.setdefault('sessions',{})
         if found:meta['sessions'][agent.id]={'id':found,'model':self.model,'last':done['n']}
         project.save_meta(meta)
@@ -321,7 +327,7 @@ class Route(Job):
             judge=planner.picker(everyone);choice={}
             if judge:
                 self.note(judge[0]['name']+(' is tidying the prompt for '+wanted['name'] if wanted else ' is picking the right model'))
-                try:choice=self.readonly(lambda:planner.cloud_triage(project.dir,agent_env(),self.message,brief,handoff,workers,*judge,note=self.note,hold=self.hold,asked=wanted,named=named))
+                try:choice=self.readonly(lambda:planner.cloud_triage(project.dir,agent_env(),self.message,brief,handoff,workers,*judge,note=self.note,hold=self.hold,asked=wanted,named=named,settings=self.cloud))
                 except Exception:choice={}
                 if isinstance(choice,dict):self.cleaned=str(choice.get('task') or '').strip()[:20000]
             picked=planner.check(choice,workers)
