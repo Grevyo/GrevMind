@@ -2,7 +2,7 @@
 share. Each project has one chat, one agent working at a time, a handoff note
 every agent updates for the next, and a git checkpoint after every turn so any
 turn can be undone. Only the dashboard talks to this, with a shared token."""
-import hmac,json,os,pathlib,re,shutil,signal,subprocess,sys,threading,time,types
+import hmac,json,os,pathlib,re,shutil,signal,subprocess,sys,tempfile,threading,time,types
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import parse_qs,urlsplit
 sys.path.insert(0,str(pathlib.Path(__file__).parent))
@@ -596,7 +596,7 @@ class Handler(BaseHTTPRequestHandler):
         pieces=[piece for piece in parts.path.split('/') if piece]
         return pieces,{key:values[0] for key,values in query.items()}
     def do_GET(self):
-        if self.path=='/health':return self.send(200,{'status':'ok'})
+        if self.path=='/health':return self.send(200,{'status':'ok','version':VERSION})
         if not self.allowed():return self.send(401,{'error':'Not allowed'})
         pieces,query=self.route()
         try:
@@ -610,6 +610,7 @@ class Handler(BaseHTTPRequestHandler):
                 if len(pieces)==2:
                     brief,handoff=project.notes()
                     return self.send(200,dict(project.summary(),brief=brief.read_text(),handoff=handoff.read_text(),events=project.events[-500:]))
+                if pieces[2:]==['ship']:return self.send(200,ship_info(project,query.get('since','')))
                 if pieces[2:]==['events']:return self.send(200,self.wait(project,int(query.get('after',0)),min(int(query.get('wait',0)),25),query.get('busy')))
                 if pieces[2:]==['diff']:
                     base,now=query.get('base',''),query.get('head','')
@@ -648,6 +649,7 @@ class Handler(BaseHTTPRequestHandler):
                 if action=='brief':
                     brief,_=project.notes();brief.write_text(str(data.get('text',''))[:20000]);return self.send(200,{'ok':True})
                 if action=='undo':return self.undo(project,data)
+                if action=='check':return self.send(200,ship_check(project,data.get('commit')))
                 if action=='archive':
                     if project.slug in RUNS:raise ValueError('Stop the agent first')
                     stamp=time.strftime('%Y%m%d-%H%M%S');archive=WORK/'.archive';archive.mkdir(exist_ok=True)
@@ -708,6 +710,47 @@ class Handler(BaseHTTPRequestHandler):
         project.add(type='undo',base=base,head=now,commit=head(folder))
         return self.send(200,{'ok':True})
 
+# Ship it (the dashboard asks; tools/shipper.py copies the code live).
+HERE=pathlib.Path(__file__).parent
+VERSION=(HERE/'.shipped').read_text().strip() if (HERE/'.shipped').exists() else ''
+COMMIT=re.compile(r'^[0-9a-f]{40}$')
+def ship_info(project,since):
+    """What would go live: the project's checkpoints since the live version."""
+    folder=project.dir
+    known=bool(COMMIT.match(since or '')) and bool(git(folder,'rev-parse','--verify','-q',since+'^{commit}',check=False))
+    lines=git(folder,'log','--format=%H%x09%s','-n','30',since+'..HEAD' if known else 'HEAD')
+    return {'head':head(folder),'commits':[dict(zip(('commit','subject'),line.split('	',1))) for line in lines.splitlines() if '	' in line],
+            'busy':running(project.slug),'dirty':bool(git(folder,'status','--porcelain'))}
+def ship_check(project,commit):
+    """Run the tests on exactly that commit, in a throwaway copy here in the sandbox."""
+    if not COMMIT.match(str(commit)) or not git(project.dir,'rev-parse','--verify','-q',commit+'^{commit}',check=False):raise ValueError('Unknown checkpoint')
+    if project.slug in RUNS:raise ValueError('Wait for '+RUNS[project.slug].agent.name+' to finish first')
+    folder=pathlib.Path(tempfile.mkdtemp(prefix='ship-check-'))
+    git(project.dir,'worktree','add','-q','--detach',str(folder),commit)
+    try:
+        env={key:value for key,value in agent_env().items() if key!='CODER_URL'}
+        result=subprocess.run([sys.executable,'-m','unittest','discover','-s','tests'],cwd=folder,capture_output=True,text=True,timeout=900,env=env)
+        output=(result.stdout+result.stderr).strip()
+    except subprocess.TimeoutExpired:result=None;output='The tests took longer than 15 minutes'
+    finally:
+        git(project.dir,'worktree','remove','--force',str(folder),check=False);shutil.rmtree(folder,ignore_errors=True)
+    ok=bool(result) and result.returncode==0
+    summary=' · '.join(line for line in output.splitlines() if line.startswith(('Ran ','OK','FAILED')))[-200:] or (output.splitlines() or ['no output'])[-1][-200:]
+    project.add(type='ship',agent='grevmind',ok=ok,commit=commit,text=('Tests passed on '+commit[:7]+', shipping it: '+summary) if ok else 'Not shipped: the tests failed on '+commit[:7]+' ('+summary+')')
+    return {'ok':ok,'summary':summary,**({} if ok else {'output':output[-3000:]})}
+def reload_when_shipped(wait=1200):
+    """The shipper writes .shipped last; then this server exits once no agent is working (or after 20 minutes) and Docker restarts it."""
+    def watch():
+        while True:
+            time.sleep(2)
+            try:now=(HERE/'.shipped').read_text().strip()
+            except OSError:continue
+            if now and now!=VERSION:
+                deadline=time.time()+wait
+                while RUNS and time.time()<deadline:time.sleep(2)
+                os._exit(0)
+    threading.Thread(target=watch,daemon=True).start()
+
 TOKEN=''
 def main():
     global TOKEN
@@ -715,6 +758,7 @@ def main():
     if len(TOKEN)<32:raise SystemExit('Workbench token missing or too short')
     STATE.mkdir(parents=True,exist_ok=True)
     agents.opencode_config()
+    reload_when_shipped()
     ThreadingHTTPServer(('0.0.0.0',8095),Handler).serve_forever()
 
 if __name__=='__main__':main()

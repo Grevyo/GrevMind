@@ -101,6 +101,22 @@ class WorkbenchTests(unittest.TestCase):
     def turn(self,project,message):
         run=server.Run(project,self.agent,'','',message);server.RUNS[project.slug]=run;run.start();run.join(30)
         self.assertFalse(run.is_alive())
+    def test_ship_lists_new_checkpoints_and_tests_the_exact_commit(self):
+        project=server.Project.get(server.create({'name':'Shippy'}));folder=project.dir
+        (folder/'tests').mkdir();(folder/'tests'/'test_ok.py').write_text('import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):pass\n')
+        server.git(folder,'add','-A');server.git(folder,'commit','-q','-m','Add a passing test');live=server.head(folder)
+        (folder/'tests'/'test_ok.py').write_text('import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):self.fail("broken")\n')
+        server.git(folder,'commit','-qam','Break it');broken=server.head(folder)
+        info=server.ship_info(project,live)
+        self.assertEqual((info['head'],[c['subject'] for c in info['commits']]),(broken,['Break it']))
+        self.assertEqual(len(server.ship_info(project,'0'*40)['commits']),3)  # unknown live version: show recent ones
+        result=server.ship_check(project,broken)
+        self.assertFalse(result['ok']);self.assertIn('broken',result['output'])
+        self.assertTrue(server.ship_check(project,live)['ok'])  # the passing commit, even though the folder has the broken one
+        self.assertEqual([e['ok'] for e in project.events if e['type']=='ship'],[False,True])
+        self.assertFalse([p for p in pathlib.Path(server.tempfile.gettempdir()).glob('ship-check-*') if live[:7] in str(p)])
+        for bad in ('HEAD',live[:7],'f'*40):
+            with self.assertRaises(ValueError):server.ship_check(project,bad)
     def test_turn_records_chat_checkpoint_handoff_and_resumes(self):
         slug=server.create({'name':'Demo Game','brief':'A small football game.'})
         project=server.Project.get(slug)

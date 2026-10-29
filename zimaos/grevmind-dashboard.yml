@@ -61,6 +61,10 @@ services:
         source: /media/SSD-SanDisk/GrevMind/config/workbench.token
         target: /run/workbench.token
         read_only: true
+      # Ship it: the dashboard asks for a checkpoint here; the shipper puts it live.
+      - type: bind
+        source: /media/SSD-SanDisk/GrevMind/ship
+        target: /ship
     networks: [grevmind]
     labels:
       casaos.name: GrevMind
@@ -117,6 +121,36 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+    logging:
+      driver: local
+      options: {max-size: 5m, max-file: "2"}
+  # Ship it: copies a checkpoint you approved from the GrevMind project into the live code
+  # folders, then checks both servers came back (and puts the old code back if not).
+  # The agents' sandbox can't reach /ship, so only you can ship.
+  shipper:
+    container_name: grevmind-shipper
+    image: docker.io/library/python@sha256:aa3a056c21861a1f0ca5b3ec83e026b97c7a4c16797c6a1e37fdb6561c86f0a6
+    command: ["python", "-B", "/app/tools/shipper.py"]
+    restart: unless-stopped
+    user: "999:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 32
+    mem_limit: 256m
+    cpus: 0.5
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    environment:
+      HOME: /tmp
+    volumes:
+      - {type: bind, source: /DATA/AppData/GrevMind-Dashboard/tools, target: /app/tools, read_only: true}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/workspaces/grevmind, target: /src, read_only: true}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/ship, target: /ship}
+      - {type: bind, source: /DATA/AppData/GrevMind-Dashboard/dashboard, target: /live/app/dashboard}
+      - {type: bind, source: /DATA/AppData/GrevMind-Dashboard/workbench, target: /live/app/workbench}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/code/rework/dashboard, target: /live/mirror/dashboard}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/code/rework/workbench, target: /live/mirror/workbench}
+    networks: [grevmind]
     logging:
       driver: local
       options: {max-size: 5m, max-file: "2"}

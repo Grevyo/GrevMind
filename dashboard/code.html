@@ -271,6 +271,7 @@ main{flex:1;display:flex;flex-direction:column;min-width:0}
 #log{flex:1;overflow-y:auto;padding:22px 18px 10px}
 .wrap{max-width:820px;margin:0 auto}
 .sys{color:var(--dim);font-size:12px;text-align:center;margin:6px 0 18px}
+#shipBtn{margin-left:auto;color:var(--good);border-color:#2f5a45}#shipBtn:disabled{opacity:.7;cursor:default}
 .msg{margin:0 0 16px;display:flex;gap:12px}
 .msg.user{justify-content:flex-end}
 .msg.user .bubble{background:#141b31;border:1px solid #2a3866;border-right:3px solid var(--accent);padding:10px 15px;max-width:82%;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -379,7 +380,7 @@ dialog label{font-size:13px;color:var(--muted);display:grid;gap:4px}
   <button class="new" id="new"><span>+</span>New project</button><div id="projects"></div></aside>
 <aside id="studio" class="office drawer"><div class="office-heading">THE STUDIO <span><i></i>LIVE TEAM</span><button type="button" class="pane-btn" id="officeMin" aria-label="Minimise the office" title="Minimise">&#8249;</button></div><div class="office-viewport" aria-label="Team office"><svg id="office" viewBox="0 0 240 160" role="group" aria-label="The team's office"></svg></div><div class="office-legend"><span><b>⌨</b> working</span><span><b>?</b> needs you</span><span><b>z</b> asleep</span><span><b>·</b> free</span></div><div id="officeNote" role="status"></div><div id="officeTooltip" class="office-tooltip" hidden></div></aside>
 <main>
-  <div class="top" id="top" hidden><h2 id="title"></h2><button class="ghost" id="notesBtn">Notes</button></div>
+  <div class="top" id="top" hidden><h2 id="title"></h2><button class="ghost" id="shipBtn" type="button" hidden title="Test this project's latest checkpoint and put it live">Ship it</button><button class="ghost" id="notesBtn">Notes</button></div>
   <div id="log"><div class="wrap" id="msgs"></div></div>
   <form id="form" hidden>
     <div class="composer">
@@ -470,7 +471,7 @@ async function open(slug){
   const p=await r.json();$('title').textContent=p.name;$('top').hidden=false;$('form').hidden=false;$('notes').hidden=false;
   $('brief').value=p.brief;$('handoff').textContent=p.handoff;$('briefStatus').textContent='';
   $('msgs').textContent='';p.events.forEach(show);last=p.events.length?p.events[p.events.length-1].n:0;
-  setRunning(p.running);projects();scroll(true);listen(poll)}
+  setRunning(p.running);projects();scroll(true);shipShow();listen(poll)}
 async function listen(id){
   while(id===poll&&current){
     try{const r=await api('/projects/'+current+'/events?after='+last+'&wait=25&busy='+(running?1:0));if(id!==poll)return;
@@ -521,6 +522,7 @@ function show(e){const wrap=$('msgs');const who=member(e.agent);
       try{await post('/projects/'+current+'/undo',{base:e.base,head:e.head})}catch(error){alert(error.message)}};
     actions.append(view,review,undo);card.append(head,files,actions);wrap.append(card);return}
   if(e.type==='undo'){wrap.append(el('div','sys','Undid checkpoint '+e.head.slice(0,7)));return}
+  if(e.type==='ship'){wrap.append(el('div',e.ok?'sys':'err',e.text));return}
   if(e.type==='error'){wrap.append(el('div','err',who.name+': '+e.text));return}
   if(e.type==='done'&&e.plan){wrap.append(el('div','done','GrevMind wrote a plan in '+ago(e.seconds)+' · nothing runs until you approve it'));return}
   if(e.type==='done'){
@@ -1256,6 +1258,34 @@ $('saveBrief').onclick=async()=>{try{await post('/projects/'+current+'/brief',{t
 $('archive').onclick=async()=>{if(!confirm('Archive this project? Its files move to workspaces/.archive on the Zima.'))return;
   try{await post('/projects/'+current+'/archive');current=null;poll++;history.replaceState(null,'','/code');welcome();projects()}catch(e){alert(e.message)}};
 $('notesBtn').onclick=()=>$('notes').classList.toggle('open');
+// Ship it: the GrevMind project's checkpoints go live on this dashboard, after their tests pass.
+let shipping=null;
+async function shipGet(){const r=await fetch('/api/ship',{cache:'no-store'});if(r.status===401){location.href='/';throw new Error('signed out')}if(!r.ok)throw new Error('The dashboard is restarting');return r.json()}
+async function shipShow(){const b=$('shipBtn');
+  try{const s=await shipGet();b.hidden=!s.ready||s.project!==current;b.dataset.project=s.project}catch(e){b.hidden=true}}
+function shipLabel(text,busy){const b=$('shipBtn');b.textContent=text;b.disabled=!!busy}
+$('shipBtn').onclick=async()=>{if(shipping)return;let s;
+  try{s=await shipGet()}catch(e){return alert(e.message)}
+  if(s.error)return alert(s.error);
+  if(s.busy)return alert('Wait for the current turn to finish, then ship.');
+  if(!s.commits.length)return alert('Nothing new to ship: '+(s.live?s.live.slice(0,7)+' is already live.':'no checkpoints yet.'));
+  const list=s.commits.slice(0,8).map(c=>'• '+c.subject.slice(0,90)).join('\n')+(s.commits.length>8?'\n…and '+(s.commits.length-8)+' more':'');
+  if(!confirm('Ship '+s.commits.length+(s.commits.length===1?' checkpoint':' checkpoints')+' to the live dashboard?\n\n'+list+
+    (s.dirty?'\n\nUnsaved edits in the project are left out.':'')+'\n\nThe tests run first; if any fail, nothing ships. The page reloads when it is live.'))return;
+  shipping=s.head;shipLabel('Testing…',true);
+  try{const r=await fetch('/api/ship',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({commit:s.head})});
+    const body=await r.json().catch(()=>({}));if(!r.ok)throw new Error(body.error||'Could not ship');
+    if(!body.ok){shipping=null;shipLabel('Ship it');return alert('Not shipped: the tests failed.\n\n'+(body.output||body.summary||'').slice(-1500))}}
+  catch(e){shipping=null;shipLabel('Ship it');return alert(e.message)}
+  shipLabel('Shipping…',true);shipWatch()};
+async function shipWatch(){const started=Date.now();
+  while(shipping&&Date.now()-started<40*60000){await new Promise(r=>setTimeout(r,3000));
+    let s;try{s=await shipGet()}catch(e){shipLabel('Restarting…',true);continue}
+    const st=s.status||{};
+    if(st.commit===shipping&&st.state==='shipped'){shipLabel('Live ✓',true);GM.sound('done');setTimeout(()=>location.reload(),1500);return}
+    if(st.commit===shipping&&['rolled back','failed'].includes(st.state)){shipping=null;shipLabel('Ship it');GM.sound('error');return alert(st.note||'Not shipped')}
+    if(st.commit===shipping&&st.note)$('shipBtn').title=st.note}
+  if(shipping){shipping=null;shipLabel('Ship it');alert('Still not live after 40 minutes: check the Zima.')}}
 setInterval(()=>{if(running)setRunning(running)},1000);
 (async()=>{await loadTeam();const start=location.hash.slice(1);if(/^[a-z0-9-]+$/.test(start))open(start);else welcome();projects();setInterval(loadTeam,60000);setInterval(projects,10000);loadWorkers()})();
 </script>

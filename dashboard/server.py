@@ -1,5 +1,5 @@
 """GrevMind dashboard: private chat, the Code workbench, plus read-only model state, GPUs, services, requests and Discord activity."""
-import chat,hashlib,hmac,json,os,pathlib,secrets,sqlite3,subprocess,threading,time,urllib.error,urllib.request
+import chat,hashlib,hmac,json,os,pathlib,re,secrets,sqlite3,subprocess,threading,time,urllib.error,urllib.request
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 
 KEY=os.environ.get('DASHBOARD_KEY','')
@@ -27,6 +27,44 @@ OPTIONAL={'Local coder'}  # shown as "not set up" rather than down until it is d
 MAIN_GPU=os.environ.get('MAIN_GPU_UUID','');CODER_GPU=os.environ.get('CODER_GPU_UUID','')
 BENCHMARKS=pathlib.Path(os.environ.get('BENCHMARK_DIR','/benchmarks'))
 SESSIONS={};LOCK=threading.Lock();FAILED=[]
+# Ship it: you approve a checkpoint of the GrevMind project here, its tests run in the workbench sandbox,
+# then tools/shipper.py (its own container) copies it live. Agents can't write to /ship, so only you can ship.
+SHIP=pathlib.Path(os.environ.get('SHIP_DIR','/ship'));SHIP_PROJECT=os.environ.get('SHIP_PROJECT','grevmind')
+COMMIT=re.compile(r'^[0-9a-f]{40}$')
+VERSION=(HERE/'.shipped').read_text().strip() if (HERE/'.shipped').exists() else ''
+def reload_when_shipped(idle,wait=300):
+    """The shipper writes .shipped last; then this server exits (once no chat reply is running) and Docker starts it on the new code."""
+    def watch():
+        while True:
+            time.sleep(2)
+            try:now=(HERE/'.shipped').read_text().strip()
+            except OSError:continue
+            if now and now!=VERSION:
+                deadline=time.time()+wait
+                while not idle() and time.time()<deadline:time.sleep(2)
+                os._exit(0)
+    threading.Thread(target=watch,daemon=True).start()
+def ship_state():
+    try:state=json.loads((SHIP/'status.json').read_text())
+    except (OSError,ValueError):state={}
+    live=str(state.get('live') or VERSION)
+    code,body,_=workbench('GET','/projects/'+SHIP_PROJECT+'/ship'+('?since='+live if COMMIT.match(live) else ''))
+    try:info=json.loads(body)
+    except ValueError:info={}
+    if code!=200:info={'error':info.get('error') or 'The workbench did not answer'}
+    return dict(info,project=SHIP_PROJECT,live=live,status=state,ready=SHIP.is_dir(),pending=(SHIP/'request.json').exists())
+def ship(commit):
+    if not SHIP.is_dir():raise ValueError('Shipping is not set up on the Zima yet')
+    if not COMMIT.match(str(commit)):raise ValueError('Pick a checkpoint to ship')
+    try:state=json.loads((SHIP/'status.json').read_text())
+    except (OSError,ValueError):state={}
+    if (SHIP/'request.json').exists() or state.get('state') in ('shipping','rolling back'):raise ValueError('A ship is already under way')
+    code,body,_=workbench('POST','/projects/'+SHIP_PROJECT+'/check',json.dumps({'commit':commit}).encode())
+    result=json.loads(body or b'{}')
+    if code!=200:raise ValueError(result.get('error') or 'The tests could not run')
+    if not result.get('ok'):return result
+    temp=SHIP/'request.tmp';temp.write_text(json.dumps({'commit':commit,'at':time.time()}));temp.replace(SHIP/'request.json')
+    return result
 ASSETS={name:(pathlib.Path(__file__).parent/'assets'/name).read_bytes() for name in ('logo.png','icon.png','favicon.png')}
 SESSION_DAYS=90
 SESSION_FILE=chat.DATA/'sessions.json'
@@ -50,7 +88,7 @@ def workbench(method,path,body=None):
     # Signed-in requests pass through to the workbench, which only trusts this token.
     try:token=WORKBENCH_TOKEN.read_text().strip()
     except OSError:return 503,b'{"error":"The workbench is not set up yet"}','application/json'
-    timeout=660 if path=='/projects' and method=='POST' else 60
+    timeout=660 if method=='POST' and (path=='/projects' or path.endswith('/check')) else 60
     request=urllib.request.Request(WORKBENCH+path,data=body,method=method,headers={'X-Workbench-Token':token,'Content-Type':'application/json'})
     try:
         with urllib.request.urlopen(request,timeout=timeout) as response:return response.status,response.read(),response.headers.get('Content-Type','application/json')
@@ -246,7 +284,7 @@ class Handler(BaseHTTPRequestHandler):
         return True
     def session_cookie(self,token):return 'gm='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+str(SESSION_DAYS*86400)
     def do_GET(self):
-        if self.path=='/health':return self.send(200,b'{"status":"ok"}')
+        if self.path=='/health':return self.send(200,json.dumps({'status':'ok','version':VERSION}).encode())
         if self.path=='/icon.svg':return self.send(200,ICON,'image/svg+xml')
         if self.path in SHARED:return self.send(200,*SHARED[self.path])
         if self.path.lstrip('/') in ASSETS:return self.send(200,ASSETS[self.path.lstrip('/')],'image/png',headers=[('Cache-Control','public, max-age=86400')])
@@ -268,6 +306,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:return self.send(404,b'{"error":"Unknown chat"}')
         if self.path=='/api/blind':return self.send(200,json.dumps(blind()).encode())
         if self.path=='/api/status':return self.send(200,json.dumps(status()).encode())
+        if self.path=='/api/ship':return self.send(200,json.dumps(ship_state()).encode())
         if self.path=='/logout':
             with LOCK:SESSIONS.pop(token_hash(self.cookie() or ''),None);save_sessions()
             return self.send(302,b'',headers=[('Location','/'),('Set-Cookie','gm=; Max-Age=0; Path=/')])
@@ -302,12 +341,15 @@ class Handler(BaseHTTPRequestHandler):
         try:reply.follow(write,idle);self.wfile.write(b'{"done":true}\n')
         except OSError:pass
     def do_POST(self):
-        if self.path in ('/api/chats','/api/rate','/api/folders') or self.path.startswith(('/api/chats/','/api/code/','/api/folders/')):
+        if self.path in ('/api/chats','/api/rate','/api/folders','/api/ship') or self.path.startswith(('/api/chats/','/api/code/','/api/folders/')):
             if not self.session():return self.send(401,b'{"error":"Sign in"}')
         if self.path.startswith('/api/code/'):
             length=int(self.headers.get('Content-Length','0'))
             if not 0<=length<=262144:return self.send(400,b'{"error":"Too big"}')
             return self.send(*workbench('POST',self.path[9:],self.rfile.read(length)))
+        if self.path=='/api/ship':
+            try:return self.send(200,json.dumps(ship(self.body(4096).get('commit'))).encode())
+            except (ValueError,TypeError,AttributeError) as error:return self.send(400,json.dumps({'error':str(error)}).encode())
         if self.path=='/api/chats':return self.send(200,json.dumps({'id':chat.create()}).encode())
         if self.path.startswith('/api/chats/') and self.path.endswith('/send'):
             try:data=self.body(65536)
@@ -344,6 +386,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     if len(KEY)<16:raise SystemExit('Set DASHBOARD_KEY or DASHBOARD_KEY_FILE (at least 16 characters)')
+    reload_when_shipped(lambda:not chat.LIVE)
     ThreadingHTTPServer(('0.0.0.0',8090),Handler).serve_forever()
 
 if __name__=='__main__':main()
