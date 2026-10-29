@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GrevMind Status</title>
+<link rel="icon" href="/favicon.png">
+<style>
+:root{--bg:#07090f;--panel:#10131f;--line:#ffffff1a;--text:#e9ecf5;--dim:#8d94ab;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--accent:#5b8cff;--sleep:#8a7cf0}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
+.pagebar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:16px 20px 0;max-width:1500px;margin:0 auto}
+h1{font-size:18px;margin:0;letter-spacing:.2px}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--dim);margin:0 0 12px;font-weight:600}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border-radius:999px;background:var(--panel);border:1px solid var(--line);font-weight:600}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--dim)}
+.ok .dot,.dot.ok{background:var(--ok)}.bad .dot,.dot.bad{background:var(--bad)}.warn .dot,.dot.warn{background:var(--warn)}.sleep .dot{background:var(--sleep)}
+.sub{color:var(--dim);font-size:13px}
+.spacer{flex:1}
+a{color:var(--accent);text-decoration:none}
+main{padding:18px 20px 40px;display:grid;gap:16px;grid-template-columns:repeat(12,1fr);max-width:1500px;margin:0 auto}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
+.c3{grid-column:span 3}.c4{grid-column:span 4}.c6{grid-column:span 6}.c8{grid-column:span 8}.c12{grid-column:span 12}
+@media(max-width:1100px){.c3{grid-column:span 6}.c4,.c8{grid-column:span 12}.c6{grid-column:span 12}}
+@media(max-width:640px){main{padding:14px 12px 30px;gap:12px}.c3{grid-column:span 12}.pagebar{padding:12px 12px 0}}
+.big{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums}
+.bar{height:8px;background:#0b0d11;border-radius:99px;overflow:hidden;margin:8px 0 6px}
+.bar>i{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .4s}
+.kv{display:flex;justify-content:space-between;gap:10px;color:var(--dim);font-size:13px}
+.kv b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+.svc{display:flex;align-items:center;gap:9px;padding:6px 0;border-bottom:1px solid var(--line)}
+.svc:last-child{border:0}
+.table{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;color:var(--dim);font-weight:600;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top;font-variant-numeric:tabular-nums}
+td.wrap{max-width:420px;color:var(--dim)}
+.tag{display:inline-block;padding:1px 7px;border-radius:6px;font-size:12px;background:#0b0d11;border:1px solid var(--line)}
+.tag.complete,.tag.direct{color:var(--ok)}.tag.failed,.tag.context_limit{color:var(--bad)}.tag.silent,.tag.superseded,.tag.cancelled{color:var(--dim)}.tag.consider{color:var(--warn)}
+svg{width:100%;height:120px;display:block}
+.feed{display:grid;gap:8px;max-height:420px;overflow:auto}
+.msg{padding:8px 10px;border-radius:8px;background:#0b0d11;border:1px solid var(--line)}
+.msg.bot{border-color:#2f3d6b}
+.msg .who{font-weight:600;font-size:12px;color:var(--dim);display:flex;gap:8px;align-items:center}
+.msg.bot .who{color:var(--accent)}
+.empty{color:var(--dim);font-style:italic}
+.now{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);display:grid;gap:6px}
+.now h3{margin:0;font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:var(--dim);font-weight:600}
+.job{display:flex;gap:8px;align-items:flex-start;font-size:13px}.job .dot{margin-top:5px;flex:none}.job.dim{color:var(--dim)}.dot.dim{background:#3a3f4b}.dot.sleep{background:var(--sleep)}
+.role{display:inline-block;margin-left:6px;padding:0 7px;border-radius:6px;font-size:11px;background:#0b0d11;border:1px solid var(--line);color:var(--text);text-transform:none;letter-spacing:0}
+.agent{display:grid;gap:3px;padding:7px 0;border-bottom:1px solid var(--line)}.agent:last-child{border:0}
+.agent .top{display:flex;align-items:center;gap:8px}.agent .sub{font-size:12px}
+.meter{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dim)}.meter .bar{flex:1;margin:0;height:6px}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--dim);margin-top:6px}
+.legend span::before{content:"";display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;background:var(--c)}
+</style>
+<link rel="stylesheet" href="/ui.css">
+</head>
+<body>
+<!--GM-HEADER-->
+<div class="pagebar">
+  <h1>Status</h1>
+  <span id="state" class="pill"><span class="dot"></span><span>Loading…</span></span>
+  <span id="statesub" class="sub"></span>
+  <span class="spacer"></span>
+  <span id="updated" class="sub"></span>
+</div>
+<main>
+  <section class="card c4" id="gpu0"></section>
+  <section class="card c4" id="gpu1"></section>
+  <section class="card c4" id="hostcard"></section>
+
+  <section class="card c4"><h2>Code team</h2><div id="code"></div></section>
+  <section class="card c4"><h2>Services</h2><div id="services"></div></section>
+  <section class="card c4"><h2>Storage</h2><div id="disks"></div></section>
+
+  <section class="card c8"><h2>Time to first word, last 40 requests</h2><svg id="chart" preserveAspectRatio="none"></svg>
+    <div class="legend"><span style="--c:var(--ok)">Complete</span><span style="--c:var(--bad)">Failed / too long</span><span style="--c:var(--dim)">Silent / cancelled</span></div></section>
+  <section class="card c4"><h2>Last 24 hours</h2><div id="summary"></div></section>
+
+  <section class="card c12"><h2>Recent requests</h2><div class="table"><table>
+    <thead><tr><th>Time</th><th>Where</th><th>Mode</th><th>First word</th><th>Total</th><th>Tokens in/out</th><th>Status</th><th>Why</th></tr></thead>
+    <tbody id="requests"></tbody></table></div></section>
+
+  <section class="card c6"><h2>Research and tool calls</h2><div class="table"><table>
+    <thead><tr><th>Time</th><th>Tool</th><th>Query</th><th>Took</th><th>Result</th></tr></thead>
+    <tbody id="tools"></tbody></table></div></section>
+  <section class="card c6"><h2>Discord, latest first</h2><div id="discord" class="feed"></div></section>
+</main>
+<script src="/ui.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
+const secs=v=>v==null?'–':(v<10?v.toFixed(1):Math.round(v))+' s';
+const gb=b=>(b/1073741824).toFixed(1)+' GB';
+const when=t=>{const d=new Date(t);const s=(Date.now()-d)/1000;
+  if(s<60)return 'just now';if(s<3600)return Math.round(s/60)+' min ago';if(s<86400)return Math.round(s/3600)+' h ago';
+  return d.toLocaleDateString(undefined,{day:'numeric',month:'short'})+' '+d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})};
+const PLACE={'web':'Web UI','discord-text':'Discord text','discord-voice':'Discord voice'};
+
+function stateView(l){
+  const pill=$('state'),sub=$('statesub');
+  if(!l){pill.className='pill bad';pill.lastChild.textContent='Model unreachable';sub.textContent='';return}
+  const map={awake:['ok','Awake'],asleep:['sleep','Asleep'],waking:['warn','Waking up…'],saving:['warn','Going to sleep…'],stopping:['warn','Going to sleep…']};
+  const [cls,label]=map[l.state]||['warn',l.state];
+  pill.className='pill '+cls;pill.lastChild.textContent=label;
+  if(l.state==='awake'&&!l.active_requests){const left=Math.max(0,l.ttl_seconds-l.idle_seconds);sub.textContent='Sleeps in '+Math.floor(left/60)+'m '+Math.round(left%60)+'s if nobody talks to it'}
+  else if(l.active_requests)sub.textContent=l.active_requests+' request'+(l.active_requests>1?'s':'')+' in progress';
+  else if(l.state==='asleep')sub.textContent='GPU memory released · wakes when someone talks to it directly';
+  else sub.textContent='';
+  if(l.last_error)sub.textContent+=' · last error: '+l.last_error;
+}
+function nowList(box,device){if(!device)return;const now=el('div','now');now.append(el('h3',null,'Now'));
+  device.jobs.forEach(([cls,text])=>{const row=el('div','job '+(cls==='dim'?'dim':''));row.append(el('span','dot '+cls),el('span',null,text));now.append(row)});box.append(now)}
+function gpuView(box,g,role,device){
+  const head=el('h2',null,g?('GPU '+g.index+' · '+g.name):'GPU');if(device)head.append(el('span','role',device.role));box.replaceChildren(head);
+  if(!g){box.append(el('div','empty','Not reported'));return}
+  const pct=g.memory_total?100*g.memory_used/g.memory_total:0;
+  box.append(el('div','big',Math.round(pct)+'%'),el('div','sub',role));
+  const bar=el('div','bar'),fill=el('i');fill.style.width=pct+'%';fill.style.background=pct>90?'var(--bad)':pct>75?'var(--warn)':'var(--accent)';bar.append(fill);box.append(bar);
+  [['Memory',Math.round(g.memory_used)+' / '+Math.round(g.memory_total)+' MiB'],['Working',g.utilization==null?'–':g.utilization+'%'],['Power',g.power==null?'–':g.power.toFixed(1)+' W'],['Temperature',g.temperature==null?'–':g.temperature+' °C']]
+    .forEach(([k,v])=>{const r=el('div','kv');r.append(el('span',null,k),el('b',null,v));box.append(r)});
+  nowList(box,device);
+}
+function hostView(h,device){
+  const box=$('hostcard');box.replaceChildren(el('h2',null,'CPU and RAM'));
+  if(!h){box.append(el('div','empty','Not reported'));return}
+  const used=h.memory_total-h.memory_available,pct=100*used/h.memory_total;
+  box.append(el('div','big',h.cpu_percent==null?'–':h.cpu_percent+'%'),el('div','sub','CPU in use ('+h.cores+' cores)'));
+  const bar=el('div','bar'),fill=el('i');fill.style.width=pct+'%';bar.append(fill);box.append(bar);
+  [['RAM in use',gb(used)+' / '+gb(h.memory_total)],['Load (1/5/15 min)',h.load.map(x=>x.toFixed(2)).join(' · ')]]
+    .forEach(([k,v])=>{const r=el('div','kv');r.append(el('span',null,k),el('b',null,v));box.append(r)});
+  nowList(box,device);
+  const disks=$('disks');disks.replaceChildren();
+  (h.disks||[]).forEach(d=>{const pct=100*(d.total-d.free)/d.total;const bar=el('div','bar'),fill=el('i');fill.style.width=pct+'%';fill.style.background=pct>90?'var(--bad)':pct>75?'var(--warn)':'var(--accent)';bar.append(fill);
+    const r=el('div','kv');r.append(el('span',null,d.name),el('b',null,gb(d.free)+' free of '+gb(d.total)));disks.append(r,bar)});
+  if(!(h.disks||[]).length)disks.append(el('div','empty','Not reported'));
+}
+function codeView(team){
+  const box=$('code');box.replaceChildren();
+  if(!team){box.append(el('div','empty','Workbench not reachable'));return}
+  team.forEach(a=>{const row=el('div','agent'),top=el('div','top');
+    top.append(el('span','dot '+(a.working?'warn':a.ready?'ok':'dim')),el('b',null,a.name),el('span','sub',a.working?'working on '+a.working:a.status));row.append(top);
+    ((a.usage&&a.usage.windows)||[]).forEach(w=>{const m=el('div','meter'),bar=el('div','bar'),fill=el('i');fill.style.width=Math.min(100,w.used)+'%';
+      fill.style.background=w.used>=85?'var(--bad)':w.used>=60?'var(--warn)':'var(--ok)';bar.append(fill);m.append(el('span',null,w.label),bar,el('span',null,w.used+'%'));row.append(m)});
+    box.append(row)});
+}
+function chart(rows){
+  const svg=$('chart'),w=600,h=120,data=rows.slice().reverse();svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.replaceChildren();
+  if(!data.length)return;
+  const vals=data.map(r=>r.first_content??r.latency??0),max=Math.max(10,...vals),bw=w/data.length;
+  const ns='http://www.w3.org/2000/svg';
+  for(const s of [5,10,20,40]){if(s>max)break;const y=h-h*s/max,line=document.createElementNS(ns,'line');
+    line.setAttribute('x1',0);line.setAttribute('x2',w);line.setAttribute('y1',y);line.setAttribute('y2',y);line.setAttribute('stroke','#262a33');svg.append(line);
+    const t=document.createElementNS(ns,'text');t.setAttribute('x',4);t.setAttribute('y',y-3);t.setAttribute('fill','#8b92a1');t.setAttribute('font-size','10');t.textContent=s+'s';svg.append(t)}
+  data.forEach((r,i)=>{const v=vals[i],bh=Math.max(2,h*v/max),rect=document.createElementNS(ns,'rect');
+    rect.setAttribute('x',i*bw+1);rect.setAttribute('y',h-bh);rect.setAttribute('width',Math.max(1,bw-2));rect.setAttribute('height',bh);rect.setAttribute('rx',2);
+    rect.setAttribute('fill',r.status==='complete'?'var(--ok)':['failed','context_limit'].includes(r.status)?'var(--bad)':'var(--dim)');
+    const tip=document.createElementNS(ns,'title');tip.textContent=(PLACE[r.source]||r.source)+' · '+r.status+' · first word '+secs(r.first_content)+' · total '+secs(r.latency);rect.append(tip);svg.append(rect)});
+}
+function summary(rows){
+  const box=$('summary');box.replaceChildren();
+  const by={};rows.forEach(r=>{const s=by[r.source]||(by[r.source]={n:0,bad:0,first:[],total:[]});s.n+=r.n;if(['failed','context_limit'].includes(r.status))s.bad+=r.n;
+    if(r.status==='complete'){s.first.push([r.first,r.n]);s.total.push([r.total,r.n])}});
+  const avg=a=>{let n=0,t=0;a.forEach(([v,c])=>{if(v!=null){t+=v*c;n+=c}});return n?t/n:null};
+  if(!Object.keys(by).length){box.append(el('div','empty','No requests in the last day'));return}
+  for(const [src,s] of Object.entries(by)){
+    const row=el('div','svc');row.append(el('span','dot '+(s.bad?'bad':'ok')));
+    const t=el('div');t.append(el('b',null,PLACE[src]||src),el('div','sub',s.n+' requests · '+s.bad+' failed · first word '+secs(avg(s.first))+' · total '+secs(avg(s.total))));
+    row.append(t);box.append(row)}
+}
+function render(d){
+  stateView(d.lifecycle);
+  const hw=d.hardware||[],card=i=>hw.find(x=>x.kind==='gpu'&&x.index===i);
+  gpuView($('gpu0'),d.gpus[0],'Memory in use',card(0));gpuView($('gpu1'),d.gpus[1],'Memory in use',card(1));hostView(d.host,hw.find(x=>x.kind==='cpu'));codeView(d.code);
+  const sv=$('services');sv.replaceChildren();d.services.forEach(s=>{const r=el('div','svc');const off=!s.ok&&s.optional;
+    r.append(el('span','dot '+(s.ok?'ok':off?'dim':'bad')),el('span',null,s.name));if(off)r.append(el('span','sub','not set up yet'));sv.append(r)});
+  chart(d.requests.slice(0,40));summary(d.last_day);
+  const rq=$('requests');rq.replaceChildren();
+  if(!d.requests.length)rq.append(Object.assign(el('tr'),{innerHTML:'<td colspan=8 class=empty>No requests yet</td>'}));
+  d.requests.forEach(r=>{const tr=el('tr');[when(r.time),PLACE[r.source]||r.source,r.mode,secs(r.first_content),secs(r.latency),(r.tokens_in||0)+' / '+(r.tokens_out||0)].forEach(v=>tr.append(el('td',null,v)));
+    const st=el('td');st.append(el('span','tag '+r.status,r.status.replace('_',' ')));tr.append(st,el('td','wrap',r.reason||''));rq.append(tr)});
+  const tl=$('tools');tl.replaceChildren();
+  if(!d.tools.length)tl.append(Object.assign(el('tr'),{innerHTML:'<td colspan=5 class=empty>No research yet</td>'}));
+  d.tools.forEach(t=>{let q='';try{const a=JSON.parse(t.arguments||'{}');q=a.query||a.url||''}catch(e){}
+    const tr=el('tr');[when(t.time),t.tool,q,secs(t.duration)].forEach((v,i)=>tr.append(el('td',i===2?'wrap':null,v)));
+    const st=el('td');st.append(el('span','tag '+(t.success===1?'complete':t.success===0?'failed':'consider'),t.success===1?'ok':t.success===0?(t.error||'failed').slice(0,40):'running'));tr.append(st);tl.append(tr)});
+  const fd=$('discord');fd.replaceChildren();
+  if(!d.discord.length)fd.append(el('div','empty','No Discord messages yet'));
+  d.discord.forEach(m=>{const box=el('div','msg'+(m.role==='assistant'?' bot':''));const who=el('div','who');
+    who.append(el('span',null,m.role==='assistant'?'GrevMind':(m.speaker||'Someone')));if(m.medium==='voice')who.append(el('span','tag','voice'));
+    if(m.role!=='assistant'&&m.mode)who.append(el('span','tag '+m.mode,m.mode==='consider'?'might join in':m.mode));
+    box.append(who,el('div',null,m.content));fd.append(box)});
+  $('updated').textContent='Updated '+new Date(d.at*1000).toLocaleTimeString();
+}
+async function tick(){try{const r=await fetch('/api/status',{cache:'no-store'});if(r.ok)render(await r.json());else $('updated').textContent='Dashboard error '+r.status}catch(e){$('updated').textContent='Can’t reach the dashboard'}}
+tick();setInterval(tick,5000);
+</script>
+</body>
+</html>

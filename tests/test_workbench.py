@@ -1,0 +1,286 @@
+import json,os,pathlib,sys,tempfile,textwrap,time,unittest
+sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/'workbench'))
+import agents,planner,server
+
+# Lines captured from the real CLIs (Codex 0.162.1, Claude Code 2.1.296) on the Zima.
+CODEX_LINES=[{'type':'thread.started','thread_id':'01a184a9'},{'type':'turn.started'},
+    {'type':'error','message':'Reconnecting... 2/5 (unexpected status 401 Unauthorized)'},
+    {'type':'item.started','item':{'type':'command_execution','command':'bash -lc ls'}},
+    {'type':'item.completed','item':{'type':'command_execution','command':'bash -lc ls','aggregated_output':'a.py\n','exit_code':0}},
+    {'type':'item.completed','item':{'type':'file_change','changes':[{'path':'/work/demo/a.py','kind':'update'}]}},
+    {'type':'item.completed','item':{'type':'reasoning','text':'hidden'}},
+    {'type':'item.completed','item':{'type':'agent_message','text':'Done.'}},
+    {'type':'turn.completed','usage':{'input_tokens':10,'output_tokens':2}}]
+CLAUDE_LINES=[{'type':'system','subtype':'init','session_id':'2851'},
+    {'type':'assistant','message':{'content':[{'type':'text','text':'Looking.'},{'type':'tool_use','name':'Edit','input':{'file_path':'/work/demo/a.py'}}]}},
+    {'type':'result','is_error':False,'subtype':'success','result':'Looking.','usage':{'output_tokens':5}}]
+CLAUDE_SIGNED_OUT=[{'type':'assistant','message':{'content':[{'type':'text','text':'Not logged in · Please run /login'}]},'error':'authentication_failed','is_api_error_message':True},
+    {'type':'result','is_error':True,'subtype':'success','result':'Not logged in · Please run /login'}]
+
+def parsed(agent,lines):return [event for line in lines for event in agent.parse(line)]
+
+class ParserTests(unittest.TestCase):
+    def test_codex_events_become_chat_tools_and_session(self):
+        events=parsed(agents.Codex(),CODEX_LINES)
+        self.assertEqual(events[0],{'type':'session','id':'01a184a9'})
+        self.assertEqual(events[1]['type'],'activity')  # reconnects are not errors
+        self.assertEqual([event['type'] for event in events[2:]],['activity','tool','tool','text','tokens'])
+        self.assertEqual(events[4]['label'],'Edited a.py')
+        self.assertEqual(events[3]['label'],'Ran ls')
+        self.assertEqual(agents.shell("/bin/bash -lc 'python -B -m unittest -v test_hello.py'"),'python -B -m unittest -v test_hello.py')
+    def test_claude_events_and_signed_out_error(self):
+        events=parsed(agents.Claude(),CLAUDE_LINES)
+        self.assertEqual([event['type'] for event in events],['session','text','tool','tokens'])
+        self.assertEqual(events[2]['label'],'Edited a.py')
+        errors=[event for event in parsed(agents.Claude(),CLAUDE_SIGNED_OUT) if event['type']=='error']
+        self.assertTrue(errors and 'Not logged in' in errors[0]['text'])
+    def test_opencode_events(self):
+        events=parsed(agents.Local(),[{'type':'tool_use','sessionID':'ses1','part':{'tool':'bash','state':{'input':{'command':'pytest'},'status':'completed','output':'ok'}}},
+                                      {'type':'text','sessionID':'ses1','part':{'text':'All green.'}}])
+        self.assertEqual([event['type'] for event in events],['session','tool','session','text'])
+        self.assertEqual(events[1]['label'],'Ran pytest')
+    def test_codex_usage_from_session_log(self):
+        with tempfile.TemporaryDirectory() as home:
+            folder=pathlib.Path(home)/'.codex'/'sessions'/'2026'/'10'/'28';folder.mkdir(parents=True)
+            (folder/'rollout.jsonl').write_text(json.dumps({'type':'event_msg','payload':{'type':'token_count','rate_limits':{
+                'primary':{'used_percent':23.0,'window_minutes':300,'resets_at':1700000000},'secondary':{'used_percent':61.5,'window_minutes':10080,'resets_at':1700500000}}}})+'\n')
+            old=agents.HOME;agents.HOME=pathlib.Path(home)
+            try:usage=agents.Codex().usage()
+            finally:agents.HOME=old
+        self.assertEqual([(window['label'],window['used']) for window in usage['windows']],[('5h',23),('week',62)])
+    def test_codex_models_are_gpt6_and_up_only(self):
+        with tempfile.TemporaryDirectory() as home:
+            (pathlib.Path(home)/'.codex').mkdir()
+            (pathlib.Path(home)/'.codex'/'models_cache.json').write_text(json.dumps({'models':[
+                {'slug':'gpt-6.1-sol','display_name':'GPT-6.1-Sol','supported_reasoning_levels':[{'effort':'low'},{'effort':'ultra'}],'visibility':'list'},
+                {'slug':'gpt-6-astra','display_name':'GPT-6-Astra','supported_reasoning_levels':[],'visibility':'list'},
+                {'slug':'gpt-6-sol','display_name':'GPT-6-Sol','visibility':'list'},
+                {'slug':'gpt-5.6-sol','display_name':'GPT-5.6-Sol','visibility':'list'},
+                {'slug':'codex-mini','display_name':'Codex mini','visibility':'list'}]}))
+            old=agents.HOME;agents.HOME=pathlib.Path(home)
+            try:models=agents.Codex().models()
+            finally:agents.HOME=old
+        self.assertEqual([model['id'] for model in models],['gpt-6.1-sol','gpt-6-astra'])
+        self.assertEqual([effort['name'] for effort in models[0]['efforts']],['Light','Ultra'])
+        self.assertEqual([model['short'] for model in models],['Sol 6.1','Astra 6'])
+    def test_codex_models_fall_back_without_cache(self):
+        old=agents.HOME;agents.HOME=pathlib.Path(tempfile.gettempdir())/'no-such-home'
+        try:self.assertEqual(agents.Codex().models()[0]['id'],'')
+        finally:agents.HOME=old
+
+FAKE=textwrap.dedent('''
+    import json,pathlib,sys
+    prompt=sys.stdin.read()
+    pathlib.Path('prompt.txt').write_text(prompt)
+    print(json.dumps({'type':'thread.started','thread_id':'thread-1'}),flush=True)
+    pathlib.Path('app.py').write_text('print("hi")\\n')
+    pathlib.Path('.grevmind/handoff.md').write_text('# Handoff\\nWrote app.py. Next: tests.\\n')
+    print(json.dumps({'type':'item.completed','item':{'type':'file_change','changes':[{'path':'app.py','kind':'add'}]}}),flush=True)
+    print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'Wrote app.py. Want tests next?'}}),flush=True)
+''')
+
+class FakeAgent(agents.Codex):
+    id,name='fake','Fake'
+    def ready(self):return True,'Ready'
+    def models(self):return [{'id':'','name':'Default','efforts':[],'default_effort':''}]
+    def command(self,model,effort,session):
+        self.calls.append(session)
+        return [sys.executable,str(self.script)]
+
+class WorkbenchTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();root=pathlib.Path(self.temp.name)
+        self.old=(server.WORK,server.STATE,dict(agents.AGENTS))
+        server.WORK=root/'work';server.STATE=server.WORK/'.grevmind';server.STATE.mkdir(parents=True)
+        server.Project.cache.clear()
+        self.agent=FakeAgent();self.agent.calls=[];self.agent.script=root/'fake.py';self.agent.script.write_text(FAKE)
+        agents.AGENTS['fake']=self.agent
+    def tearDown(self):
+        server.WORK,server.STATE,saved=self.old;agents.AGENTS.clear();agents.AGENTS.update(saved)
+        server.Project.cache.clear();self.temp.cleanup()
+    def turn(self,project,message):
+        run=server.Run(project,self.agent,'','',message);server.RUNS[project.slug]=run;run.start();run.join(30)
+        self.assertFalse(run.is_alive())
+    def test_turn_records_chat_checkpoint_handoff_and_resumes(self):
+        slug=server.create({'name':'Demo Game','brief':'A small football game.'})
+        project=server.Project.get(slug)
+        self.assertEqual(slug,'demo-game')
+        self.turn(project,'Make app.py')
+        kinds=[event['type'] for event in project.events]
+        self.assertEqual(kinds,['created','user','tool','text','checkpoint','done'])
+        done=project.events[-1];self.assertTrue(done['ok']);self.assertTrue(done['question'])
+        checkpoint=project.events[-2]
+        self.assertIn(['app.py',1,0],checkpoint['files'])
+        self.assertNotIn('.grevmind/handoff.md',[name for name,_,_ in checkpoint['files']])  # notes stay out of git
+        prompt=(project.dir/'prompt.txt').read_text()
+        self.assertIn('.grevmind/handoff.md',prompt);self.assertIn('Make app.py',prompt)
+        self.assertIn('football',(project.dir/'.grevmind'/'brief.md').read_text())
+        self.assertEqual(project.meta()['sessions']['fake']['id'],'thread-1')
+        self.turn(project,'Now add tests')
+        self.assertEqual(self.agent.calls,[None,'thread-1'])
+        second=(project.dir/'prompt.txt').read_text()
+        self.assertNotIn('Make app.py',second)  # resumed: only the chat since its last turn
+    def test_undo_reverts_a_checkpoint(self):
+        project=server.Project.get(server.create({'name':'Undo me'}))
+        self.turn(project,'Make app.py')
+        checkpoint=[event for event in project.events if event['type']=='checkpoint'][0]
+        class Reply:
+            def send(self,code,data):self.code=code
+        handler=server.Handler.__new__(server.Handler);handler.send=Reply().send
+        server.Handler.undo(handler,project,{'base':checkpoint['base'],'head':checkpoint['head']})
+        self.assertFalse((project.dir/'app.py').exists())
+        self.assertEqual(project.events[-1]['type'],'undo')
+    def test_workers_one_per_model_with_live_state(self):
+        old=agents.HOME,agents.LOCAL_WORKERS
+        agents.HOME=pathlib.Path(self.temp.name)  # no sign-ins here: Codex and Claude are signed out
+        agents.LOCAL_WORKERS=[{'id':'gemma','name':'Gemma 4','role':'GrevMind chat','url':None}]
+        try:
+            project=server.Project.get(server.create({'name':'Office'}))
+            self.turn(project,'Make app.py')
+            found={worker['id']:worker for worker in server.workers()}
+        finally:agents.HOME,agents.LOCAL_WORKERS=old
+        self.assertEqual(found['fake:default']['state'],'question')
+        self.assertEqual(found['fake:default']['project'],'office')
+        self.assertEqual(found['claude:opus']['state'],'sleep')
+        self.assertEqual(found['local:gemma']['state'],'sleep')
+        self.assertIn('claude:sonnet',found)
+    def test_another_agent_sees_the_shared_chat(self):
+        project=server.Project.get(server.create({'name':'Shared'}))
+        project.add(type='user',agent='codex',text='Build the login page')
+        project.add(type='text',agent='codex',text='Login page done.')
+        text=server.prompt(project,agents.AGENTS['claude'],'Review it',None,99)
+        self.assertIn('User (to Codex): Build the login page',text)
+        self.assertIn('Codex: Login page done.',text)
+        self.assertIn('You are Claude',text)
+
+FAKE_WORKER={'id':'fake:','agent':'fake','model':'','name':'Fake','efforts':[],'cost':'low','good_for':'tests','allowance':'unlimited'}
+
+class Reply:
+    def send(self,code,data):self.code,self.data=code,data
+
+class GrevMindTests(WorkbenchTests):
+    def setUp(self):
+        super().setUp()
+        self.saved=planner.available,planner.triage,planner.write_plan,planner.PLANNERS
+        planner.available=lambda:[dict(FAKE_WORKER)]
+        planner.PLANNERS=[('fake','','')]
+        self.handler=server.Handler.__new__(server.Handler);self.reply=Reply();self.handler.send=self.reply.send
+    def tearDown(self):
+        planner.available,planner.triage,planner.write_plan,planner.PLANNERS=self.saved
+        super().tearDown()
+    def ask(self,project,method,**data):
+        getattr(self.handler,method)(project,data)
+        job=server.RUNS.get(project.slug)
+        if job:job.join(60);self.assertFalse(job.is_alive())
+        self.assertNotIn(project.slug,server.RUNS)
+    def test_gemma_picks_a_worker_and_its_notes_reach_them(self):
+        planner.triage=lambda *args:{'decision':'single','worker':'fake:','effort':'','reason':'Small job.','notes':'- Only touch app.py'}
+        project=server.Project.get(server.create({'name':'Routed'}))
+        self.ask(project,'start',agent='grevmind',message='Make app.py')
+        users=[event for event in project.events if event['type']=='user']
+        self.assertEqual([user['agent'] for user in users],['grevmind','fake'])
+        self.assertEqual(users[1]['by'],'grevmind');self.assertEqual(users[1]['reason'],'Small job.')
+        self.assertIn('Only touch app.py',(project.dir/'prompt.txt').read_text())
+        self.assertEqual(project.events[-1]['type'],'done')
+        self.assertIn('Fake: Make app.py',server.git(project.dir,'log','-1','--format=%s'))
+    def test_notes_that_only_echo_the_request_are_dropped(self):
+        request='Add a one-line docstring to the main function in hello.py'
+        self.assertEqual(planner.useful('- File: `hello.py`\n- Task: Add a one-line docstring to the main function.',request),'')
+        self.assertEqual(planner.useful('- File: hello.py\n- The brief says keep Python 3.9 compatible\n- test_hello.py must still pass',request),
+                         '- The brief says keep Python 3.9 compatible\n- test_hello.py must still pass')
+        planner.triage=lambda *args:{'decision':'single','worker':'fake:','effort':'','reason':'Tiny.','notes':'- File: app.py\n- Task: Make app.py'}
+        project=server.Project.get(server.create({'name':'Echo'}))
+        self.ask(project,'start',agent='grevmind',message='Make app.py')
+        self.assertNotIn('Notes from GrevMind',(project.dir/'prompt.txt').read_text())
+    def test_rules_take_over_when_gemma_cannot_answer(self):
+        def down(*args):raise OSError('connection refused')
+        planner.triage=down
+        project=server.Project.get(server.create({'name':'Fallback'}))
+        self.ask(project,'start',agent='grevmind',message='Make app.py')
+        forwarded=[event for event in project.events if event.get('by')=='grevmind'][0]
+        self.assertIn('simple rules',forwarded['reason'])
+        self.assertTrue((project.dir/'app.py').exists())
+    def test_plan_waits_for_approval_pauses_on_a_question_and_resumes(self):
+        planner.triage=lambda *args:{'decision':'plan','worker':'fake:','effort':'','reason':'Big.','notes':''}
+        def write(folder,*args,**kwargs):
+            (pathlib.Path(folder)/'stray.txt').write_text('planners should not edit')
+            return {'summary':'Two parts.','steps':[{'id':'a','title':'Make the app','worker':'fake:','task':'Write app.py'},
+                                                    {'id':'b','title':'Polish','worker':'nobody:here','after':['a','zz'],'task':'Tidy app.py'}]}
+        planner.write_plan=write
+        project=server.Project.get(server.create({'name':'Planned'}))
+        self.ask(project,'start',agent='grevmind',message='Build the whole thing')
+        self.assertFalse((project.dir/'stray.txt').exists())
+        plan=[event for event in project.events if event['type']=='plan'][0]
+        self.assertEqual(project.meta()['plan']['status'],'waiting')
+        self.assertEqual(plan['steps'][1]['worker'],'fake:')  # unknown worker swapped for one that exists
+        self.assertEqual(plan['steps'][1]['after'],['a'])
+        self.assertFalse((project.dir/'app.py').exists())  # nothing runs before approval
+        self.ask(project,'plan',plan=plan['n'],action='approve')
+        self.assertEqual(project.meta()['plan']['status'],'paused')  # the fake worker always ends on a question
+        self.assertEqual(project.meta()['plan']['done'],['a'])
+        self.assertIn('step 1 of 2',(project.dir/'prompt.txt').read_text())
+        with self.assertRaises(ValueError):self.handler.plan(project,{'plan':plan['n'],'action':'approve'})
+        self.ask(project,'plan',plan=plan['n'],action='resume')
+        self.assertEqual(project.meta()['plan']['status'],'finished')
+        steps=[event['step']['index'] for event in project.events if event.get('step')]
+        self.assertEqual(steps,[1,2])
+        self.assertIn('Fake: Polish',server.git(project.dir,'log','-1','--format=%s'))
+    def test_new_request_replaces_a_waiting_plan(self):
+        project=server.Project.get(server.create({'name':'Replaced'}))
+        event=project.add(type='plan',agent='grevmind',steps=[],summary='')
+        meta=project.meta();meta['plan']={'n':event['n'],'status':'waiting','done':[]};project.save_meta(meta)
+        planner.triage=lambda *args:{'decision':'single','worker':'fake:','effort':'','reason':'','notes':''}
+        self.ask(project,'start',agent='grevmind',message='Something else')
+        self.assertEqual(project.meta()['plan']['status'],'cancelled')
+
+class CloudModeTests(GrevMindTests):
+    def setUp(self):
+        super().setUp()
+        self.cloud_saved=planner.CLOUD,planner.PICKERS,planner.cloud_triage
+        planner.CLOUD=('fake:',);planner.PICKERS=[('fake','','')]
+    def tearDown(self):
+        planner.CLOUD,planner.PICKERS,planner.cloud_triage=self.cloud_saved
+        super().tearDown()
+    def test_cloud_picker_routes_without_gemma(self):
+        asked=[]
+        def gemma(*args):raise AssertionError('Gemma must not be asked in cloud mode')
+        planner.triage=gemma
+        def pick(folder,env,request,brief,handoff,workers,worker,effort,**kwargs):
+            asked.append((worker['id'],[w['id'] for w in workers]))
+            return {'decision':'single','worker':'fake:','effort':'','reason':'Opus is the favourite.','notes':''}
+        planner.cloud_triage=pick
+        project=server.Project.get(server.create({'name':'Cloudy'}))
+        self.ask(project,'start',agent='grevmind-cloud',model='light',effort='',message='Make app.py')
+        self.assertEqual(asked,[('fake:',['fake:'])])
+        users=[event for event in project.events if event['type']=='user']
+        self.assertTrue(users[0]['cloud']);self.assertEqual(users[1]['reason'],'Opus is the favourite. (picked by Fake)')
+        self.assertEqual(project.events[-1]['type'],'done')
+    def test_cloud_falls_back_when_the_picker_fails(self):
+        def broken(*args,**kwargs):raise ValueError('no JSON')
+        planner.cloud_triage=broken
+        project=server.Project.get(server.create({'name':'Fallback'}))
+        self.ask(project,'start',agent='grevmind-cloud',model='light',effort='',message='Make app.py')
+        users=[event for event in project.events if event['type']=='user']
+        self.assertIn('could not answer',users[1]['reason'])
+    def test_cloud_efforts_pickers_and_fallback(self):
+        def worker(key,used=0,efforts=('low','medium','high','xhigh')):
+            agent,model=key.split(':');return {'id':key,'agent':agent,'model':model,'name':key,'efforts':list(efforts),'used':used}
+        astra,opus,sol=worker('codex:gpt-6-astra'),worker('claude:opus'),worker('codex:gpt-6.1-sol',efforts=('low','medium','high'))
+        # Your effort goes to whoever gets the job; Astra stays on Light unless overridden.
+        self.assertEqual(planner.cloud_effort(opus,'medium',{'effort':'xhigh','astra':'light'}),'xhigh')
+        self.assertEqual(planner.cloud_effort(astra,'high',{'effort':'xhigh','astra':'light'}),'low')
+        self.assertEqual(planner.cloud_effort(astra,'high',{'effort':'xhigh','astra':'same'}),'xhigh')
+        self.assertEqual(planner.cloud_effort(opus,'medium',{'effort':'','astra':'light'}),'medium')
+        self.assertEqual(planner.cloud_effort(sol,'medium',{'effort':'xhigh','astra':'light'}),'medium')  # Sol has no extra high
+        planner.PICKERS=self.cloud_saved[1]
+        sonnet,sol_picker=worker('claude:sonnet'),worker('codex:gpt-6.1-sol')
+        self.assertEqual(planner.picker([sonnet,sol_picker])[0]['id'],'claude:sonnet')
+        sonnet['used']=85
+        self.assertEqual(planner.picker([sonnet,sol_picker])[0]['id'],'codex:gpt-6.1-sol')  # Claude running low
+        self.assertEqual(planner.cloud_fallback('x',[astra,opus,sol])[0]['id'],'claude:opus')
+        opus['used']=90
+        self.assertEqual(planner.cloud_fallback('x',[astra,opus,sol])[0]['id'],'codex:gpt-6.1-sol')
+        planner.CLOUD=self.cloud_saved[0]
+        self.assertEqual([w['id'] for w in planner.cloud([astra,opus,sol,sonnet])],['codex:gpt-6-astra','claude:opus','codex:gpt-6.1-sol'])
+
+if __name__=='__main__':unittest.main()

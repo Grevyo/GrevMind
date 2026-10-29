@@ -30,7 +30,7 @@ class Session:
         if not isinstance(key,str) or len(key)!=48:raise ValueError('Invalid model admission')
         self.key=key;self.client=copy.copy(self.original);self.client.lease=key
         return value
-    def wake(self):self.call('wake',{'lease':self.key},timeout=150)
+    def wake(self,timeout=150):self.call('wake',{'lease':self.key},timeout=timeout)
     def close(self):
         if self.key:
             try:self.call('release',{'lease':self.key})

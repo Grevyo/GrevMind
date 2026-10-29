@@ -20,7 +20,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path=='/health':return self.write_json(200,{'status':'ok','generation_checked':False})
         if not self.source():return self.write_json(401,{'error':'Unauthorized'})
-        if self.path=='/v1/models':return self.write_json(200,{'object':'list','data':[{'id':'grevmind','object':'model','owned_by':'GrevMind'}]})
+        if self.path=='/v1/models':return self.write_json(200,{'object':'list','data':[dict(model,object='model',owned_by='GrevMind') for model in self.server.core.models(self.source())]})
         return self.write_json(404,{'error':'Not found'})
     def do_POST(self):
         self.connection.settimeout(30)
@@ -41,7 +41,7 @@ class Handler(BaseHTTPRequestHandler):
                 decision=self.server.core.public.decision(data['event_id'])
                 if decision not in ('direct','consider'):return self.write_json(403,{'error':'This public input does not request a reply'})
                 data['optional_interjection']=decision=='consider'
-            if data.get('model')!='grevmind':raise ValueError('Select grevmind')
+            if data.get('model') not in {model['id'] for model in self.server.core.models(source)}:raise ValueError('Select a GrevMind model')
             # Validate before SSE headers; ignore caller tool declarations entirely.
             from .history import turns,override
             from .research import selection
@@ -62,7 +62,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header('Cache-Control','no-cache');self.send_header('Connection','close')
                 self.send_header('X-Accel-Buffering','no');self.end_headers()
             answer=[]
-            for text in self.server.core.respond(data['messages'],source,profile,voice=source=='discord-voice',optional=source.startswith('discord') and data.get('optional_interjection') is True,event_id=data.get('event_id') if source.startswith('discord') else None):
+            for text in self.server.core.respond(data['messages'],source,profile,voice=source=='discord-voice',optional=source.startswith('discord') and data.get('optional_interjection') is True,event_id=data.get('event_id') if source.startswith('discord') else None,route=data['model']):
+                if getattr(text,'phase',None)=='keepalive':
+                    if stream:self.wfile.write(b': keepalive\n\n');self.wfile.flush()
+                    continue
                 if stream:
                     self.wfile.write(('data: '+json.dumps(event(text))+'\n\n').encode());self.wfile.flush()
                 else:answer.append(text)

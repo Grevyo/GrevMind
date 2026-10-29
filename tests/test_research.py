@@ -12,9 +12,10 @@ def native_call(name='web_search',arguments=None):return {'id':'native-1','type'
 class Model:
     def __init__(self,attack=False,banter=False):self.choices=[];self.attack=attack;self.banter=banter
     def tokens(self,*args,**kwargs):return 500
-    def native(self,messages,settings,tools,choice,usage):
+    def native(self,messages,settings,tools,choice,usage,**kwargs):
         self.choices.append(choice);usage.update(prompt_tokens=500,completion_tokens=10)
-        if len(self.choices)==1:yield {'kind':'call','call':native_call('answer_directly',{}) if self.banter else native_call()}
+        if len(self.choices)==1 and self.banter:yield {'kind':'content','text':'A factual reply.'}
+        elif len(self.choices)==1:yield {'kind':'call','call':native_call()}
         elif self.attack:yield {'kind':'call','call':native_call('read_page',{'url':'http://127.0.0.1','acknowledgement':'No.'})}
         else:yield {'kind':'content','text':'A factual reply.'}
     def stream(self,*args,**kwargs):yield 'The coder is not connected.'
@@ -40,10 +41,11 @@ class ResearchFlowTests(unittest.TestCase):
         output=stream(model,[{'role':'user','content':'Current public question'}],SETTINGS,broker,lambda *args:ledger.append(args),'request',{})
         first=next(output);self.assertIsInstance(first,PhaseText);self.assertEqual(first.phase,'acknowledgement');self.assertEqual(broker.calls,[])
         with self.assertRaises(PermissionError):list(output)
-        self.assertEqual(len(broker.calls),1);self.assertEqual(model.choices,['required','none']);self.assertEqual(len(ledger),2)
+        self.assertEqual(len(broker.calls),1);self.assertEqual(model.choices,['auto','none']);self.assertEqual(len(ledger),2)
     def test_banter_has_no_tool_and_explicit_search_forces_native_choice(self):
         broker=Broker();model=Model(banter=True)
         self.assertEqual(''.join(stream(model,[],SETTINGS,broker,lambda *a:None,'r',{})),'A factual reply.');self.assertEqual(broker.calls,[])
+        self.assertEqual(model.choices,['auto'])  # banter costs one model pass, not two
         model=Model();list(stream(model,[],SETTINGS,broker,lambda *a:None,'r',{},'search'))
         self.assertEqual(model.choices[0],{'type':'function','function':{'name':'web_search'}})
     def test_only_explicit_commands_force_research(self):
@@ -56,22 +58,25 @@ class ResearchFlowTests(unittest.TestCase):
             core=Core('config',temporary,Model(),research_client=Broker());list(core.respond([{'role':'user','content':'Current public question'}]))
             with core.db() as db:row=db.execute('SELECT tool,arguments,success,answering_model FROM tool_calls').fetchone()
             self.assertEqual(row,('web_search','{"query": "public search", "purpose": "general", "region": "any", "news_scope": "topic"}',1,SETTINGS['model']))
-    def test_promise_only_selection_is_retried_then_rejected_without_execution(self):
+    def test_forced_search_without_a_call_is_rejected_without_execution(self):
         class Promise(Model):
-            def native(self,messages,settings,tools,choice,usage):
+            def native(self,messages,settings,tools,choice,usage,**kwargs):
                 self.choices.append(choice);yield {'kind':'content','text':'I will read it for you.'}
-        model=Promise();broker=Broker();output=stream(model,[],SETTINGS,broker,lambda *a:None,'r',{})
-        with self.assertRaisesRegex(RuntimeError,'No native action'):list(output)
-        self.assertEqual(len(model.choices),2);self.assertEqual(broker.calls,[])
-    def test_retry_uses_the_native_action_without_displaying_the_discarded_promise(self):
-        class Retry(Model):
-            def native(self,messages,settings,tools,choice,usage):
+        model=Promise();broker=Broker();output=stream(model,[],SETTINGS,broker,lambda *a:None,'r',{},'search')
+        with self.assertRaisesRegex(RuntimeError,'No native search'):list(output)
+        self.assertEqual(len(model.choices),1);self.assertEqual(broker.calls,[])
+    def test_spoken_line_before_a_call_becomes_the_acknowledgement(self):
+        class Spoken(Model):
+            def native(self,messages,settings,tools,choice,usage,**kwargs):
                 self.choices.append(choice)
-                if len(self.choices)==1:yield {'kind':'content','text':'DISCARDED PROMISE'}
-                elif len(self.choices)==2:yield {'kind':'call','call':native_call()}
+                if len(self.choices)==1:
+                    yield {'kind':'content','text':'Why are you playing that? I will have a look.'}
+                    yield {'kind':'call','call':native_call('web_search',{'query':'size','purpose':'general','region':'any','news_scope':'topic'})}
                 else:yield {'kind':'content','text':'Actual answer'}
-        model=Retry();broker=Broker();reply=''.join(stream(model,[],SETTINGS,broker,lambda *a:None,'r',{}))
-        self.assertNotIn('DISCARDED',reply);self.assertIn('Actual answer',reply);self.assertEqual(len(broker.calls),1)
+        model=Spoken();broker=Broker();parts=list(stream(model,[],SETTINGS,broker,lambda *a:None,'r',{}))
+        self.assertEqual(parts[0],'Why are you playing that? I will have a look.')
+        self.assertEqual(parts[1].phase,'acknowledgement');self.assertEqual(parts[2].phase,'answer')
+        self.assertIn('Actual answer',''.join(parts));self.assertEqual(len(broker.calls),1);self.assertEqual(model.choices,['auto','none'])
     def test_compact_evidence_retains_exact_text_dates_and_unread_snippets(self):
         result={'ok':True,'coverage':{'publisher_count':2,'search_attempts':[{'query':'transport details'}]},'sources':[{'url':'https://example.org/a','text':'Exact untrusted source text','snippet':'Duplicated preview','page_read':True,'page_published_at':'2026-10-28','search_rank':55},{'url':'https://example.org/b','snippet':'Only available preview','page_read':False}]}
         compact=evidence_payload(result)
@@ -156,5 +161,56 @@ class PublicPageTests(unittest.TestCase):
         for extra in [{'Content-Encoding':'gzip'},{'Content-Length':str(page.MAX_BYTES+1)}]:
             Connection.reply=Reply({'Content-Type':'text/html',**extra})
             with patch.object(page,'PinnedHTTP',Connection),patch.object(page,'resolve_public',return_value=['93.184.215.14']),self.assertRaises(page.FetchError):page.fetch('http://example.org')
+
+class CoderModel(Model):
+    def native(self,messages,settings,tools,choice,usage,**kwargs):
+        self.choices.append(choice);self.tools=[tool['function']['name'] for tool in tools];self.last=messages
+        if len(self.choices)==1:
+            yield {'kind':'content','text':'Leave it with me.'}
+            yield {'kind':'call','call':native_call('ask_coder',{'task':'Write a Python function that reverses a list.'})}
+        else:yield {'kind':'content','text':'Here you go, the coder sorted it.'}
+class FakeCoder:
+    def __init__(self,ok=True):self.tasks=[];self.ok=ok
+    def solve(self,task,usage):
+        self.tasks.append(task);usage.update(prompt_tokens=50,completion_tokens=40)
+        if not self.ok:raise RuntimeError('boom')
+        return {'ok':True,'answer':'```python\ndef rev(xs):return xs[::-1]\n```','seconds':1.0}
+
+class CoderHandOffTests(unittest.TestCase):
+    def run_stream(self,coder,voice=False,forced=None,broker=None):
+        model=CoderModel();ledger=[]
+        parts=list(stream(model,[],SETTINGS,broker,lambda *a:ledger.append(a),'r',{},forced=forced,voice=voice,coder=coder))
+        return model,ledger,parts
+    def test_coder_answer_is_attached_verbatim_after_gemma_introduces_it(self):
+        coder=FakeCoder();model,ledger,parts=self.run_stream(coder)
+        text=''.join(parts)
+        self.assertEqual(coder.tasks,['Write a Python function that reverses a list.'])
+        self.assertTrue(text.startswith('Leave it with me.'))
+        self.assertLess(text.index('Here you go'),text.index('def rev(xs):return xs[::-1]'))
+        self.assertIn('not run or tested',text);self.assertEqual(model.choices,['auto','none'])
+        self.assertEqual(model.tools,['ask_coder']);self.assertEqual([entry[1] for entry in ledger],['ask_coder','ask_coder'])
+        self.assertTrue(any(getattr(part,'phase',None)=='acknowledgement' for part in parts))
+    def test_voice_gets_a_spoken_summary_without_code(self):
+        _,_,parts=self.run_stream(FakeCoder(),voice=True)
+        self.assertNotIn('def rev',''.join(parts))
+    def test_coder_failure_attaches_no_code(self):
+        model,ledger,parts=self.run_stream(FakeCoder(ok=False))
+        self.assertNotIn('```',''.join(parts));self.assertIs(ledger[-1][4]['ok'],False)
+        self.assertIn('coder failed',model.last[-1]['content'])
+    def test_slash_code_forces_the_coder_tool(self):
+        model,_,_=self.run_stream(FakeCoder(),forced='code')
+        self.assertEqual(model.choices[0],{'type':'function','function':{'name':'ask_coder'}})
+    def test_coder_call_without_a_connected_coder_is_rejected(self):
+        with self.assertRaises(ValueError):self.run_stream(None,broker=Broker())
+    def test_slow_coder_sends_keepalives_without_content(self):
+        class Slow(FakeCoder):
+            def solve(self,task,usage):time.sleep(0.25);return super().solve(task,usage)
+        with patch('grevmind.research.KEEPALIVE_SECONDS',0.05):_,_,parts=self.run_stream(Slow())
+        keepalives=[part for part in parts if getattr(part,'phase',None)=='keepalive']
+        self.assertGreaterEqual(len(keepalives),2);self.assertTrue(all(part=='' for part in keepalives))
+        self.assertIn('def rev',''.join(parts))
+    def test_web_tools_are_not_offered_without_a_broker(self):
+        model,_,_=self.run_stream(FakeCoder())
+        self.assertNotIn('web_search',model.tools)
 
 if __name__=='__main__':unittest.main()

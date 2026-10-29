@@ -85,7 +85,7 @@ class Backend:
     def start(self):
         if self.running():return
         self.process=self.spawn([self.binary]+self.args)
-        for _ in range(240):
+        for _ in range(2*int(os.environ.get('LOAD_SECONDS','120'))):
             if not self.running():raise RuntimeError('Model child exited during load')
             try:
                 if self.call('/health',timeout=1).get('status')=='ok':break

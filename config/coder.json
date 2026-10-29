@@ -1,0 +1,6 @@
+{
+  "model": "coder",
+  "output_tokens": 12000,
+  "wake_seconds": 600,
+  "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 40, "min_p": 0.01}
+}

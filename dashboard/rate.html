@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GrevMind Blind Test</title>
+<link rel="icon" href="/favicon.png">
+<style>
+:root{--bg:#07090f;--panel:#10131f;--panel2:#161a28;--ink:#e9ecf5;--muted:#8d94ab;--line:#ffffff1f;--accent:#5b8cff;--good:#34d399}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+.pagebar{display:flex;gap:12px;align-items:center;margin:0 0 14px}.pagebar h1{font-size:18px;margin:0;font-weight:650}
+.bar{flex:1;max-width:240px;height:6px;background:var(--panel2);border-radius:3px;overflow:hidden}.bar i{display:block;height:100%;background:var(--good)}
+main{max-width:860px;margin:0 auto;padding:16px}
+.intro{color:var(--muted);margin:0 0 16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:18px}
+.card.done{border-color:#2f6b4c}
+.meta{color:var(--muted);font-size:13px;margin-bottom:8px}
+.msg{padding:6px 10px;border-radius:8px;background:var(--panel2);margin:4px 0;white-space:pre-wrap}
+.msg.bot{background:#1c2540}
+.msg b{color:#c9d3ff}
+.reply{border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:12px}
+.reply h4{margin:0 0 6px;font-size:14px;color:var(--muted)}
+.reply p{margin:0 0 10px;white-space:pre-wrap}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.row button{min-width:40px;padding:8px 0;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;cursor:pointer}
+.row button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.best{margin-left:auto;display:flex;gap:6px;align-items:center;color:var(--muted);font-size:14px;cursor:pointer}
+textarea{width:100%;margin-top:12px;min-height:56px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit}
+.save{margin-top:10px;padding:10px 18px;border:0;border-radius:8px;background:var(--accent);color:#fff;font:inherit;cursor:pointer}
+.status{margin-left:10px;color:var(--muted);font-size:14px}
+.empty{color:var(--muted);text-align:center;padding:40px 0}
+</style><link rel="stylesheet" href="/ui.css"></head>
+<body>
+<!--GM-HEADER-->
+<main>
+<div class="pagebar"><h1>Blind chat test</h1><div class="bar"><i id="progress" style="width:0"></i></div><span id="count" class="status"></span></div>
+<p class="intro">Each conversation was answered by several local models running as GrevMind. They're shuffled and the names are hidden. Score each reply 1 (awful) to 5 (exactly what a sound mate would say), pick the best, and add a note if something stands out.</p>
+<div id="list"><p class="empty">Loading…</p></div>
+</main>
+<script src="/ui.js"></script>
+<script>
+const labels='ABCDEFGH';
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
+function where(source){return {web:'Web chat (just you)','discord-text':'Discord text channel','discord-voice':'Discord voice (spoken aloud)'}[source]||source}
+let total=0,done=0;
+function progress(){document.getElementById('progress').style.width=(total?100*done/total:0)+'%';document.getElementById('count').textContent=done+' / '+total}
+function card(s,rated){
+  const c=el('section','card'+(rated?' done':''));const state={scores:Object.assign({},rated?rated.scores:{}),best:rated?rated.best:null};
+  c.append(el('div','meta',where(s.source)));
+  s.messages.forEach(m=>{const d=el('div','msg'+(m.role==='assistant'?' bot':''));const who=el('b',null,(m.role==='assistant'?'GrevMind':(m.name||'User'))+': ');d.append(who,document.createTextNode(m.content));c.append(d)});
+  const bests=[];
+  s.replies.forEach((r,i)=>{
+    const box=el('div','reply');box.append(el('h4',null,'Reply '+labels[i]),el('p',null,r.text||'(stayed silent)'));
+    const row=el('div','row');const buttons=[];
+    for(let n=1;n<=5;n++){const b=el('button',null,String(n));b.type='button';if(state.scores[r.id]===n)b.classList.add('on');
+      b.onclick=()=>{state.scores[r.id]=n;buttons.forEach(x=>x.classList.toggle('on',x===b))};buttons.push(b);row.append(b)}
+    const best=el('label','best');const radio=el('input');radio.type='radio';radio.name='best-'+s.id;radio.checked=state.best===r.id;
+    radio.onchange=()=>{state.best=r.id};best.append(radio,document.createTextNode('Best'));row.append(best);bests.push(radio);
+    box.append(row);c.append(box)});
+  const note=el('textarea');note.placeholder='Optional note';note.value=rated?rated.note:'';c.append(note);
+  const save=el('button','save','Save');const status=el('span','status',rated?'Saved':'');
+  save.onclick=async()=>{
+    if(Object.keys(state.scores).length!==s.replies.length){status.textContent='Score every reply first';return}
+    if(!state.best){status.textContent='Pick the best one';return}
+    status.textContent='Saving…';
+    const r=await fetch('/api/rate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scenario:s.id,scores:state.scores,best:state.best,note:note.value})});
+    if(r.ok){if(!c.classList.contains('done')){done++;progress()}c.classList.add('done');status.textContent='Saved'}
+    else{const e=await r.json().catch(()=>({}));status.textContent=e.error||'Could not save'}};
+  c.append(save,status);return c}
+async function load(){
+  const r=await fetch('/api/blind');if(!r.ok){location.href='/';return}
+  const data=await r.json();const list=document.getElementById('list');list.textContent='';
+  total=data.scenarios.length;done=data.scenarios.filter(s=>data.rated[s.id]).length;progress();
+  if(!total){list.append(el('p','empty','No replies to rate yet. The test is still running.'));return}
+  data.scenarios.forEach(s=>list.append(card(s,data.rated[s.id])))}
+load();
+</script>
+</body></html>

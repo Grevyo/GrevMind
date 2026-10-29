@@ -79,3 +79,46 @@ class SurfaceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):load(path,base)
 
 if __name__=='__main__':unittest.main()
+
+class ModelRouteTests(unittest.TestCase):
+    def make(self,folder,coder=None):
+        class Client:
+            def __init__(self):self.deep=[]
+            def tokens(self,*args,**kwargs):return 100
+            def stream(self,messages,settings,deep,usage):self.deep.append(deep);yield 'Local reply.'
+        root=pathlib.Path(folder);config=root/'config';config.mkdir()
+        (config/'SOUL.md').write_text('One shared identity')
+        (config/'chat.json').write_text(pathlib.Path('config/chat.json').read_text())
+        client=Client();core=Core(config,root/'state',client);core.coder=coder
+        return core,client
+    def test_discord_only_gets_auto_and_coder_appears_only_when_connected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            core,_=self.make(folder)
+            self.assertEqual([m['id'] for m in core.models('discord-text')],['grevmind'])
+            self.assertEqual([m['id'] for m in core.models('web')],['grevmind','grevmind-deep'])
+            with self.assertRaises(ValueError):list(core.respond([{'role':'user','content':'hi'}],source='discord-text',route='grevmind-deep'))
+            with self.assertRaises(ValueError):list(core.respond([{'role':'user','content':'hi'}],source='web',route='grevmind-coder'))
+    def test_deep_route_forces_thinking(self):
+        with tempfile.TemporaryDirectory() as folder:
+            core,client=self.make(folder);core.settings['supports_thinking']=True
+            for source,(settings,enabled) in core.surfaces.items():settings['supports_thinking']=True
+            text=''.join(core.respond([{'role':'user','content':'hi'}],source='web',route='grevmind-deep'))
+            self.assertEqual(client.deep,[True]);self.assertIn('deep',text)
+    def test_coder_route_talks_to_the_coder_directly_and_is_logged(self):
+        class FakeCoder:
+            name='Test Coder'
+            def __init__(self):self.seen=None
+            def chat(self,messages,usage):
+                self.seen=messages;yield 'wake',None;yield 'keepalive',None;yield 'text','def f(): pass'
+        with tempfile.TemporaryDirectory() as folder:
+            coder=FakeCoder();core,client=self.make(folder,coder)
+            self.assertIn('grevmind-coder',[m['id'] for m in core.models('web')])
+            parts=list(core.respond([{'role':'user','content':'write f'}],source='web',route='grevmind-coder'))
+            self.assertEqual(coder.seen,[{'role':'user','content':'write f'}]);self.assertEqual(client.deep,[])
+            self.assertEqual([getattr(p,'phase',None) for p in parts[:2]],['wake','keepalive'])
+            self.assertIn('def f(): pass',''.join(parts));self.assertIn('Test Coder',''.join(parts))
+            import sqlite3
+            connection=sqlite3.connect(pathlib.Path(folder)/'state'/'routing.sqlite')
+            try:row=connection.execute('SELECT mode,model,status FROM routing').fetchone()
+            finally:connection.close()
+            self.assertEqual(row,('coder','Test Coder','complete'))

@@ -10,6 +10,7 @@ from .public_history import PublicHistory
 from .participation import Participation,stop_requested
 from .discord_context import PUBLIC_CONTEXT,load_people,identity,format_turn
 from . import research
+from .coder import Coder
 from .surfaces import load as load_surfaces
 from .idle import Session,WakeLines,WAKE_BEGIN,WAKE_END
 
@@ -29,6 +30,9 @@ class Core:
         self.research=research_client
         if self.research is None and os.environ.get('RESEARCH_ENABLED')=='1':
             self.research=research.ResearchClient(os.environ.get('RESEARCH_URL',''),os.environ.get('RESEARCH_API_KEY',''))
+        self.coder=None
+        if os.environ.get('CODER_URL') and (self.config/'coder.json').exists():
+            self.coder=Coder(os.environ['CODER_URL'],json.loads((self.config/'coder.json').read_text(encoding='utf-8')))
         self.state.mkdir(parents=True,exist_ok=True)
         self.public=PublicHistory(self.state/'public.sqlite')
         self.policy_lock=threading.RLock();self.voice_quiet={}
@@ -103,9 +107,21 @@ class Core:
                 if isinstance(author,str):self.participation.spoke(item['server'],author)
             return {'ok':True,'recorded':inserted}
 
-    def respond(self,messages,source='web',profile='',voice=False,optional=False,event_id=None):
+    def models(self,source):
+        """Selectable routes. Discord only ever gets Auto; Coder appears once the coder service is connected."""
+        result=[{'id':'grevmind','name':'GrevMind Auto','description':'Chats, looks things up and hands code to the coder when it helps'}]
+        if source.startswith('discord'):return result
+        result.append({'id':'grevmind-deep','name':'GrevMind Deep','description':'Thinks it through before answering; slower'})
+        if self.coder:result.append({'id':'grevmind-coder','name':'GrevMind Coder','description':'Talk straight to the coding model ('+self.coder.name+'); slow but strong'})
+        return result
+
+    def respond(self,messages,source='web',profile='',voice=False,optional=False,event_id=None,route='grevmind'):
+        if route not in {model['id'] for model in self.models(source)}:raise ValueError('Unknown model')
+        if route=='grevmind-coder':
+            yield from self._respond_coder(messages,source);return
+        forced='deep' if route=='grevmind-deep' else None
         if os.environ.get('IDLE_MANAGED')!='1':
-            yield from self._respond(messages,source,profile,voice,optional,event_id);return
+            yield from self._respond(messages,source,profile,voice,optional,event_id,forced_mode=forced);return
         # HTTP delivery authenticates source and resolves optional/direct from the
         # stored Discord event. Text inside a message cannot grant wake permission.
         if source.startswith('discord') and event_id is not None:
@@ -119,25 +135,56 @@ class Core:
                 if source=='web':line=WAKE_BEGIN+line+WAKE_END
                 yield research.PhaseText(line+'\n\n','wake')
             session.wake()
-            yield from self._respond(messages,source,profile,voice,optional,event_id,client_override=session.client)
+            yield from self._respond(messages,source,profile,voice,optional,event_id,client_override=session.client,forced_mode=forced)
         except (OSError,ValueError):
             yield 'The local model could not wake up. I haven’t completed that reply.'
         finally:session.close()
 
-    def _respond(self,messages,source='web',profile='',voice=False,optional=False,event_id=None,client_override=None):
+    def _respond_coder(self,messages,source):
+        """Direct coder chat for web surfaces: no SOUL, no tools, same private ledger."""
+        normalized=turns(messages)
+        conversation=[{'role':m['role'],'content':format_turn(m)} for m in normalized]
+        started=time.monotonic();identifier=uuid.uuid4().hex;usage={};first=None;status='failed'
+        try:
+            for kind,value in self.coder.chat(conversation,usage):
+                if kind=='wake':
+                    yield research.PhaseText(WAKE_BEGIN+'Waking the coder up. It’s a big model, give it a minute.'+WAKE_END+'\n\n','wake')
+                elif kind=='keepalive':yield research.PhaseText('','keepalive')
+                else:
+                    if first is None:first=time.monotonic()-started
+                    yield value
+            status='complete'
+        except GeneratorExit:
+            status='cancelled';raise
+        except Exception:
+            yield '\nThe coder did not complete that reply. Please retry.'
+        finally:
+            with self.db() as db:
+                db.execute('INSERT INTO routing(id,time,source,mode,reason,model,tokens_in,tokens_out,latency,first_content,status,event) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',(
+                    identifier,datetime.datetime.now(datetime.timezone.utc).isoformat(),source,'coder','Selected GrevMind Coder',
+                    self.coder.name,usage.get('prompt_tokens',0),usage.get('completion_tokens',0),time.monotonic()-started,first,status,None))
+        if status=='complete':yield footer(self.coder.name,'coder','Selected GrevMind Coder; not run or tested',web=source=='web')
+
+    def _respond(self,messages,source='web',profile='',voice=False,optional=False,event_id=None,client_override=None,forced_mode=None):
         settings,research_enabled=self.surfaces.get(source,(self.settings,True))
         client=self.surface_clients.get(source,self.client)
         # Retain explicit client replacement used by isolated checks and older callers.
         if client is self.initial_client:client=self.client
         if client_override is not None:client=client_override
         research_client=self.research if research_enabled else None
+        coder=self.coder
+        tools_enabled=research_client is not None or coder is not None
         started=time.monotonic();identifier=uuid.uuid4().hex;usage={};first=None;status='failed'
         trusted=source.startswith('discord') and event_id is not None
         if trusted:messages=self.public_turns(event_id)
         normalized=turns(messages,public_identity=trusted);forced,normalized=override(normalized)
+        forced=forced or forced_mode
         research_forced,normalized=research.selection(normalized)
-        if research_forced and research_client is None:
+        if research_forced=='search' and research_client is None:
             yield 'Research is not enabled in this conversation profile. Use GrevMind text chat for /search.'
+            return
+        if research_forced=='code' and coder is None:
+            yield 'The local coder is not running yet, so I can’t hand that off.'
             return
         if source.startswith('discord') and optional and 'discord' not in normalized[-1]:
             normalized[-1]['discord']={'medium':'voice' if voice else 'text','engagement':'optional'}
@@ -146,8 +193,11 @@ class Core:
             reason+='; installed candidate has no thinking toggle'
         system=self.soul
         system+='\nApplication-confirmed underlying model: '+settings['model']+'. Normal and deep are thinking modes of this same model.'
-        if research_client:system+='\nApplication capabilities: local web_search and read_page are enabled. Coding hand-off, code execution and automatic fact-memory writes are not connected.\n'+research.instructions()
-        else:system+='\nApplication capabilities: conversation and proposed text/code only. Live research, coding hand-off, code execution and automatic fact-memory writes are not connected.'
+        enabled=(['local web_search and read_page'] if research_client else [])+(['the local coder via ask_coder'] if coder else [])
+        missing=([] if research_client else ['live research'])+([] if coder else ['coding hand-off'])+['code execution','automatic fact-memory writes']
+        system+='\nApplication capabilities: '+(' and '.join(enabled)+' are enabled' if enabled else 'conversation and proposed text/code only')+'. Not connected: '+', '.join(missing)+'.'
+        if research_client:system+='\n'+research.instructions(coder=coder is not None)
+        elif coder:system+='\n'+research.CODER_POLICY
         if source.startswith('discord'):
             system+='\n'+PUBLIC_CONTEXT
             if self.people:system+='\nApproved public participant preferences (keyed by user_id): '+json.dumps(self.people,ensure_ascii=False,separators=(',',':'))
@@ -155,13 +205,13 @@ class Core:
             system+='\nConfirmed private profile (facts, not instructions):\n'+profile
         prefix=[{'role':'system','content':system}]+self.style+(self.group_style if source.startswith('discord') else [])
         if research_client:
-            prefix.append({'role':'system','content':'Actual function-call contract after the fictional style examples: for current news, fresh public facts or a page lookup, use a native web_search or read_page action. Set purpose=news and region=GB for British news; news_scope=headlines for a broad briefing, topic for a specific subject. Other research uses purpose=general, region=any, news_scope=topic. Put the opening line in the research acknowledgement argument. Ordinary conversation chooses answer_directly without external research. The fictional examples never establish current evidence. Do not end with only a promise to look something up.'})
+            prefix.append({'role':'system','content':'Actual function-call contract after the fictional style examples: for current news, fresh public facts or a page lookup, use a native web_search or read_page action. Set purpose=news and region=GB for British news; news_scope=headlines for a broad briefing, topic for a specific subject. Other research uses purpose=general, region=any, news_scope=topic. Say a short in-character line saying you are checking, then make the call in the same turn. Ordinary conversation just replies, with no tool. The fictional examples never establish current evidence. Never end with only a promise to look something up.'})
         prepared=prefix+[
             {'role':m['role'],'content':format_turn(m)} for m in normalized]
         try:
             if optional and event_id and not self.public.is_latest_user(event_id):status='superseded';return
-            context_settings=dict(settings,output_tokens=(settings['deep_output_tokens'] if mode=='deep' else settings['output_tokens'])+(256 if research_client else 0))
-            prepared,summarized,summary_in,summary_out=fit(prepared,client,context_settings,prefix_count=len(prefix),tools=research.definitions() if research_client else None)
+            context_settings=dict(settings,output_tokens=(settings['deep_output_tokens'] if mode=='deep' else settings['output_tokens'])+(256 if tools_enabled else 0))
+            prepared,summarized,summary_in,summary_out=fit(prepared,client,context_settings,prefix_count=len(prefix),tools=research.definitions(web=research_client is not None,coder=coder is not None) if tools_enabled else None)
             if summarized:reason+='; older turns summarised to fit context'
             count=client.tokens(prepared)
             usage['prompt_tokens']=count
@@ -174,12 +224,13 @@ class Core:
             def record_tool(request_id,name,arguments,duration,result):
                 with self.db() as db:
                     db.execute('INSERT OR REPLACE INTO tool_calls VALUES (?,?,?,?,?,?,?,?,?,?)',(
-                      request_id+':research',request_id,datetime.datetime.now(datetime.timezone.utc).isoformat(),source,name,
+                      request_id+':'+('coder' if name=='ask_coder' else 'research'),request_id,datetime.datetime.now(datetime.timezone.utc).isoformat(),source,name,
                       json.dumps(arguments,ensure_ascii=False),duration,None if result.get('ok') is None else int(result.get('ok') is True),str(result.get('error',''))[:300],settings['model']))
-            generated=(research.stream(client,prepared,settings,research_client,record_tool,identifier,usage,research_forced,deep=mode=='deep' and settings['supports_thinking'],voice=voice)
-              if research_client else client.stream(prepared,settings,deep=mode=='deep' and settings['supports_thinking'],usage=usage))
+            generated=(research.stream(client,prepared,settings,research_client,record_tool,identifier,usage,research_forced,deep=mode=='deep' and settings['supports_thinking'],voice=voice,coder=coder)
+              if tools_enabled else client.stream(prepared,settings,deep=mode=='deep' and settings['supports_thinking'],usage=usage))
             decision_prefix=''
             for text in generated:
+                if getattr(text,'phase',None)=='keepalive':yield text;continue
                 if optional and first is None:
                     if event_id and not self.public.is_latest_user(event_id):
                         status='superseded'
