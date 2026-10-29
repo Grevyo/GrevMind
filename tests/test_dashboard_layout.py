@@ -40,8 +40,8 @@ class DashboardLayoutTests(unittest.TestCase):
         if request.method=='POST':self.posts.append((path,request.post_data_json))
         data=[]
         if path=='/api/state':data={'state':'asleep'}
-        elif path=='/api/status':data={'lifecycle':{},'gpus':[None,None],'host':None,'code':None,'services':[],'requests':[],'last_day':[],'tools':[],'discord':[],'at':0}
-        elif path=='/api/code/agents':data=[{'id':'codex','name':'Codex','ready':True,'kind':'local','models':[]}]
+        elif path=='/api/status':data={'lifecycle':{},'gpus':[None,None],'host':None,'code':getattr(self,'usage_team',None),'services':[],'requests':[],'last_day':[],'tools':[],'discord':[],'at':0}
+        elif path=='/api/code/agents':data=getattr(self,'usage_team',[{'id':'codex','name':'Codex','ready':True,'kind':'local','models':[]}])
         elif path=='/api/code/projects/demo':data={'name':'Demo','brief':'Existing brief','handoff':'Existing handoff','running':None,'events':[{'n':1,'type':'done','agent':'codex','seconds':1,'ok':True,'question':True,'options':['Keep layout','Reset layout']}]}
         elif path.endswith('/events'):route.fulfill(status=503,body='{}');return
         elif path=='/api/models':data=[{'id':'grevmind','name':'GrevMind Auto'}]
@@ -140,6 +140,50 @@ class DashboardLayoutTests(unittest.TestCase):
                 self.page.get_by_role('button',name='Done',exact=True).click()
                 self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),320)
                 self.assertEqual(self.page.locator('.gm-nav a').count(),4)
+        self.assertEqual(self.errors,[])
+    def test_usage_charts_resets_and_missing_readings(self):
+        import time
+        now=time.time()
+        self.usage_team=[{'id':id,'name':name,'kind':'cloud','ready':True,'models':[],
+                         'usage':{'checked':now,'windows':[{'label':'5h','used':used,'resets_at':now+3600},{'label':'week','used':100,'resets_at':'2099-01-01T00:00:00Z'}]}}
+                        for id,name,used in [('codex','Codex',0),('claude','Claude',65)]]
+        for path in ['/code#demo','/']:
+            for width in [1440,390,320]:
+                with self.subTest(path=path,width=width):
+                    self.open(path,width)
+                    codex=self.page.get_by_role('region',name='Codex usage');claude=self.page.get_by_role('region',name='Claude usage')
+                    self.assertIn('0% used · 100% remaining',codex.inner_text())
+                    self.assertIn('65% used · 35% remaining',claude.inner_text())
+                    self.assertIn('100% used · 0% remaining',claude.inner_text())
+                    self.assertIn('Resets in 1h',codex.inner_text());self.assertIn('Weekly limit',codex.inner_text())
+                    self.assertTrue(codex.get_by_role('button',name='Upgrade').is_disabled())
+                    self.assertEqual(codex.locator('svg').count(),2)
+                    self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width)
+        self.usage_team[0]['usage']=None
+        self.usage_team[1]['usage']['windows'][0].update(used=None,resets_at=now-60)
+        self.open('/code#demo')
+        self.assertEqual(self.page.locator('[data-agent="codex"] .gm-allowance-text').filter(has_text='Usage unavailable').count(),2)
+        self.assertIn('Reset time unavailable',self.page.locator('[data-agent="codex"]').inner_text())
+        self.assertIn('Reset due · awaiting update',self.page.locator('[data-agent="claude"]').inner_text())
+        self.assertNotIn('usage shows after its first turn',self.page.locator('#usage').inner_text())
+        self.assertEqual(self.errors,[])
+    def test_usage_sections_remain_when_status_source_is_unavailable(self):
+        self.open('/')
+        for name in ['Codex usage','Claude usage']:
+            card=self.page.get_by_role('region',name=name)
+            self.assertIn('5-hour limit',card.inner_text());self.assertIn('Weekly limit',card.inner_text())
+            self.assertEqual(card.locator('.gm-allowance-text').filter(has_text='Usage unavailable').count(),2)
+        self.assertEqual(self.errors,[])
+    def test_usage_upgrade_validation_and_live_countdown(self):
+        self.page.clock.install();self.open('/code')
+        self.page.evaluate("""()=>{const u=document.getElementById('usage');u.replaceChildren(
+          GM.allowance({id:'codex',name:'Codex',upgrade_url:'javascript:alert(1)'}),
+          GM.allowance({id:'claude',name:'Claude',upgrade_url:'https://example.test/upgrade',usage:{windows:[{label:'5h',used:25,resets_at:Date.now()/1000+61}]}}))}""")
+        self.assertTrue(self.page.locator('[data-agent="codex"] button').is_disabled())
+        self.assertEqual(self.page.locator('[data-agent="claude"] a').get_attribute('href'),'https://example.test/upgrade')
+        self.assertIn('Resets in 2m',self.page.locator('[data-agent="claude"]').inner_text())
+        self.page.clock.fast_forward(31000)
+        self.assertIn('Resets in 1m',self.page.locator('[data-agent="claude"]').inner_text())
         self.assertEqual(self.errors,[])
     def test_corrupt_storage_and_escape_cancel(self):
         self.open('/chat');self.page.evaluate("localStorage.setItem('gm-ui-layout-v1-/chat-desktop','{bad')")

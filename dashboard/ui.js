@@ -122,7 +122,38 @@ function list(o){
       if(keep.archive||q)gone.forEach(i=>box.append(row(i,false)))}}
   draw()}
 
-window.GM={el,pop,list,store,sound,thinking};
+function allowance(agent){
+  const box=el('section','gm-allowance');box.dataset.agent=agent.id;box.setAttribute('aria-label',agent.name+' usage');
+  const heading=el('div','gm-allowance-heading');heading.append(el('b',null,agent.name));
+  // Only offer a destination supplied by the existing data; never guess a billing URL.
+  let url=null;try{const parsed=new URL(agent.upgrade_url);if(parsed.protocol==='https:'&&!parsed.username&&!parsed.password)url=parsed.href}catch(e){}
+  const upgrade=el(url?'a':'button','gm-upgrade','Upgrade');
+  if(url){upgrade.href=url;upgrade.target='_blank';upgrade.rel='noopener noreferrer'}else{upgrade.type='button';upgrade.disabled=true;upgrade.title='Upgrade link not available'}
+  heading.append(upgrade);box.append(heading);
+  const windows=Array.isArray(agent.usage?.windows)?agent.usage.windows:[];
+  const grid=el('div','gm-allowance-windows');
+  for(const [key,title] of [['5h','5-hour limit'],['week','Weekly limit']]){
+    const w=windows.find(w=>w.label===key),raw=w?.used,known=typeof raw==='number'&&Number.isFinite(raw)&&raw>=0&&raw<=100;
+    const row=el('div','gm-allowance-window'),text=el('div','gm-allowance-text');text.append(el('b',null,title));
+    const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 40 40');svg.setAttribute('aria-hidden','true');svg.classList.add('gm-allowance-chart');
+    for(const used of [false,true]){if(used&&!known)continue;const c=document.createElementNS(ns,'circle');c.setAttribute('cx','20');c.setAttribute('cy','20');c.setAttribute('r','15');c.setAttribute('fill','none');c.setAttribute('stroke-width','8');c.setAttribute('pathLength','100');c.setAttribute('stroke',used?(raw>=85?'var(--bad)':raw>=60?'var(--warn)':'var(--accent)'):'var(--line2)');if(used){c.setAttribute('stroke-dasharray',raw+' '+(100-raw));c.setAttribute('transform','rotate(-90 20 20)')}svg.append(c)}
+    text.append(el('span',null,known?raw+'% used · '+Math.round((100-raw)*10)/10+'% remaining':'Usage unavailable'));
+    const reset=el('strong','gm-allowance-reset');const at=w?.resets_at;
+    const timestamp=typeof at==='number'?at*1000:typeof at==='string'?Date.parse(at):NaN;
+    if(Number.isFinite(timestamp)){reset.dataset.reset=String(timestamp);reset.title='Reset: '+new Date(timestamp).toLocaleString('en-GB')}else reset.textContent='Reset time unavailable';
+    text.append(reset);row.append(svg,text);grid.append(row)}
+  box.append(grid);
+  if(!url)box.append(el('small','gm-allowance-note','Upgrade link not available'));
+  const checked=agent.usage?.checked;if(typeof checked==='number'&&Number.isFinite(checked))box.append(el('small','gm-allowance-note','Last reported '+new Date(checked*1000).toLocaleString('en-GB')));
+  updateResets(box);return box}
+function updateResets(root=document){root.querySelectorAll('.gm-allowance-reset[data-reset]').forEach(e=>{
+  const minutes=Math.ceil((Number(e.dataset.reset)-Date.now())/60000);
+  if(minutes<=0){e.textContent='Reset due · awaiting update';return}
+  const days=Math.floor(minutes/1440),hours=Math.floor(minutes%1440/60),mins=minutes%60;
+  e.textContent='Resets in '+[days?days+'d':'',hours?hours+'h':'',mins?mins+'m':''].filter(Boolean).join(' ')})}
+setInterval(()=>updateResets(),30000);
+
+window.GM={el,pop,list,store,sound,thinking,allowance};
 })();
 
 // Move existing panels by changing their order, so forms, listeners and live replies stay intact.

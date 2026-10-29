@@ -91,3 +91,16 @@
   .gm-layout-edit .app>aside,.gm-layout-edit .app>.notes{visibility:visible;pointer-events:auto}
   .gm-layout-edit #studio{position:static;transform:none;width:100%!important}
 }
+
+/* Allowance charts use local SVG; missing readings are never shown as zero. */
+#usage{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:8px 16px;max-height:38vh;overflow-y:auto;min-height:0}
+.gm-allowance{min-width:0;padding:10px;border:1px solid var(--line2);background:var(--panel-solid);color:var(--ink);font:12px/1.4 system-ui,sans-serif;text-align:left}
+.gm-allowance-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:14px}
+.gm-upgrade{font:12px/1.4 system-ui,sans-serif;padding:3px 8px;border:1px solid var(--line2);background:var(--raise);color:var(--ink);text-decoration:none}
+.gm-upgrade:disabled{color:var(--muted);cursor:not-allowed}
+.gm-allowance-windows{display:grid;gap:10px}.gm-allowance-window{display:flex;align-items:center;gap:8px;min-width:0}
+.gm-allowance-chart{width:44px;height:44px;flex:none}.gm-allowance-text{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
+.gm-allowance-text>span,.gm-allowance-note{color:var(--muted)}.gm-allowance-reset{font-size:13px;color:var(--ink);margin-top:3px;font-variant-numeric:tabular-nums}
+.gm-allowance-note{display:block;font-size:10px;margin-top:7px}.gm-local-usage{grid-column:1/-1;text-align:center}
+@media(max-width:1100px){#usage{grid-template-columns:1fr}.gm-allowance-windows{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.gm-allowance-chart{width:32px;height:32px}.gm-allowance-window{gap:5px}.gm-allowance-reset{font-size:12px}.gm-allowance{padding:8px}}

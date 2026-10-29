@@ -138,11 +138,11 @@ function hostView(h,device){
 }
 function codeView(team){
   const box=$('code');box.replaceChildren();
-  if(!team){box.append(el('div','empty','Workbench not reachable'));return}
+  if(!Array.isArray(team)){box.append(el('div','empty','Workbench not reachable'));team=[]}
+  team=[...team];for(const [id,name] of [['codex','Codex'],['claude','Claude']])if(!team.some(a=>a.id===id))team.push({id,name,status:'Usage unavailable'});
   team.forEach(a=>{const row=el('div','agent'),top=el('div','top');
     top.append(el('span','dot '+(a.working?'warn':a.ready?'ok':'dim')),el('b',null,a.name),el('span','sub',a.working?'working on '+a.working:a.status));row.append(top);
-    ((a.usage&&a.usage.windows)||[]).forEach(w=>{const m=el('div','meter'),bar=el('div','bar'),fill=el('i');fill.style.width=Math.min(100,w.used)+'%';
-      fill.style.background=w.used>=85?'var(--bad)':w.used>=60?'var(--warn)':'var(--ok)';bar.append(fill);m.append(el('span',null,w.label),bar,el('span',null,w.used+'%'));row.append(m)});
+    if(['codex','claude'].includes(a.id))row.append(GM.allowance(a));
     box.append(row)});
 }
 function chart(rows){
