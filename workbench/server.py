@@ -287,7 +287,7 @@ class Route(Job):
     into steps that wait for the user's approval."""
     def __init__(self,project,message,cloud=None):
         # cloud: {'effort','astra'} for Cloud mode, where only Opus, Astra and Sol work and a cloud model picks.
-        super().__init__(project);self.message=message;self.cloud=cloud;self.routing=not cloud
+        super().__init__(project);self.message=message;self.cloud=cloud;self.routing=not cloud;self.cleaned=''
         self.request=project.add(type='user',agent='grevmind',text=message,**({'cloud':True} if cloud else {}))['n']
     def work(self):
         project=self.project;ensure_repo(project.dir)
@@ -303,6 +303,7 @@ class Route(Job):
                 self.note(judge[0]['name']+' is picking the right model')
                 try:choice=self.readonly(lambda:planner.cloud_triage(project.dir,agent_env(),self.message,brief,handoff,workers,*judge,note=self.note,hold=self.hold))
                 except Exception:choice={}
+                if isinstance(choice,dict):self.cleaned=str(choice.get('task') or '').strip()[:20000]
             picked=planner.check(choice,workers)
             if not picked:
                 picked=planner.cloud_fallback(self.message,workers)
@@ -323,14 +324,18 @@ class Route(Job):
         worker,effort=picked
         if self.cloud:effort=planner.cloud_effort(worker,effort,self.cloud)
         notes=planner.useful(choice.get('notes'),self.message)
-        message=self.message+('\n\nNotes from GrevMind, the team\'s dispatcher:\n'+notes if notes else '')
-        self.hand(worker,effort,message,self.message,reason=str(choice.get('reason') or '')[:300])
+        message=(self.cleaned or self.message)+('\n\nNotes from GrevMind, the team\'s dispatcher:\n'+notes if notes else '')+self.original()
+        self.hand(worker,effort,message,self.message,reason=str(choice.get('reason') or '')[:300],**({'cleaned':self.cleaned,'original':self.message} if self.cleaned else {}))
+    def original(self):
+        """The user's own words under a tidied prompt, so nothing they said is lost."""
+        return '\n\nThe user\'s own words (the prompt above was tidied from these; if they disagree, the user\'s words win):\n'+self.message if self.cleaned else ''
     def plan(self,workers,brief,handoff):
         picked=planner.planner(workers)
         if not picked:return False
         worker,effort=picked;folder=self.project.dir
         self.note(worker['name']+' is writing a plan')
-        try:plan=planner.tidy(self.readonly(lambda:planner.write_plan(folder,agent_env(),self.message,brief,handoff,workers,worker,effort,note=self.note,hold=self.hold)),workers)
+        request=(self.cleaned or self.message)+self.original()
+        try:plan=planner.tidy(self.readonly(lambda:planner.write_plan(folder,agent_env(),request,brief,handoff,workers,worker,effort,note=self.note,hold=self.hold)),workers)
         except Exception as error:
             if not self.stopped:self.project.add(type='error',agent='grevmind',text='The plan could not be written ('+str(error)[:200]+'), so GrevMind picked one worker instead.')
             return False

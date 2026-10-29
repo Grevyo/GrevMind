@@ -46,13 +46,14 @@ Handoff from the last agent:
 The user's request:
 {request}'''
 
-CLOUD_TRIAGE='''You pick which cloud model does the user's coding request. Do not change any files, and you don't need to read any: decide from the text below. Reply with only a JSON object, no prose and no code fences:
-{{"decision": "single or plan", "worker": "one worker id from the list", "effort": "one of that worker's efforts", "reason": "one short sentence the user will read", "notes": ""}}
+CLOUD_TRIAGE='''You pick which cloud model does the user's coding request, and tidy the request into a clear prompt for it. Do not change any files. Decide mostly from the text below; only look at a file or two if you need to name the right one, and keep it quick. Reply with only a JSON object, no prose and no code fences:
+{{"decision": "single or plan", "worker": "one worker id from the list", "effort": "one of that worker's efforts", "reason": "one short sentence the user will read", "task": "the tidied prompt", "notes": ""}}
 How the user likes it:
 - Opus 5.5 (claude:opus) is the favourite: pick it for most work, small or large.
 - Astra 6 (codex:gpt-6-astra) is mainly for graphics: visuals, UI and styling, art, images, animation, shaders, 3D.
 - Sol 6.1 (codex:gpt-6.1-sol) when Opus is running low on allowance (above {low}% used), or for routine code where Opus isn't needed.
 - decision is "plan" only when the request is big and has clearly separate parts that suit different models (for example a graphics part for Astra and a logic part for Opus). Otherwise "single".
+- task: the user's request rewritten as the best prompt for the chosen model, written to it as "you". Fix spelling and grammar, and make vague wording specific using the brief and handoff (name the page, file or feature when it is clear which). Set out the goal, what to change, anything to leave alone, and how to check it is done. Keep every requirement the user gave and add nothing they didn't ask for. If something is truly unclear, say so in the task rather than guessing. Keep small requests short.
 - notes: only things the worker could not get from the request itself (a constraint from the brief, a warning from the handoff). Usually leave it empty.
 
 Workers (use these ids exactly):

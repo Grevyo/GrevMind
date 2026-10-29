@@ -247,13 +247,16 @@ class CloudModeTests(GrevMindTests):
         planner.triage=gemma
         def pick(folder,env,request,brief,handoff,workers,worker,effort,**kwargs):
             asked.append((worker['id'],[w['id'] for w in workers]))
-            return {'decision':'single','worker':'fake:','effort':'','reason':'Opus is the favourite.','notes':''}
+            return {'decision':'single','worker':'fake:','effort':'','reason':'Opus is the favourite.','notes':'','task':'Create app.py with a main() that prints hello.'}
         planner.cloud_triage=pick
         project=server.Project.get(server.create({'name':'Cloudy'}))
-        self.ask(project,'start',agent='grevmind-cloud',model='light',effort='',message='Make app.py')
+        self.ask(project,'start',agent='grevmind-cloud',model='light',effort='',message='mak app.py')
         self.assertEqual(asked,[('fake:',['fake:'])])
         users=[event for event in project.events if event['type']=='user']
         self.assertTrue(users[0]['cloud']);self.assertEqual(users[1]['reason'],'Opus is the favourite. (picked by Fake)')
+        self.assertEqual((users[1]['cleaned'],users[1]['original']),('Create app.py with a main() that prints hello.','mak app.py'))
+        sent=(project.dir/'prompt.txt').read_text()
+        self.assertLess(sent.index('Create app.py with a main()'),sent.index("The user's own words"));self.assertIn("The user's own words",sent);self.assertIn('mak app.py',sent)
         self.assertEqual(project.events[-1]['type'],'done')
     def test_cloud_falls_back_when_the_picker_fails(self):
         def broken(*args,**kwargs):raise ValueError('no JSON')
