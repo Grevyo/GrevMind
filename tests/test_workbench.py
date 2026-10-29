@@ -277,9 +277,9 @@ class CloudModeTests(GrevMindTests):
         self.assertEqual(planner.cloud_effort(sol,'medium',{'effort':'xhigh','astra':'light'}),'medium')  # Sol has no extra high
         planner.PICKERS=self.cloud_saved[1]
         sonnet,sol_picker=worker('claude:sonnet'),worker('codex:gpt-6.1-sol')
-        self.assertEqual(planner.picker([sonnet,sol_picker])[0]['id'],'claude:sonnet')
-        sonnet['used']=85
-        self.assertEqual(planner.picker([sonnet,sol_picker])[0]['id'],'codex:gpt-6.1-sol')  # Claude running low
+        self.assertEqual(planner.picker([sonnet,sol_picker])[0]['id'],'codex:gpt-6.1-sol')
+        sol_picker['used']=85
+        self.assertEqual(planner.picker([sonnet,sol_picker])[0]['id'],'claude:sonnet')  # Codex running low
         self.assertEqual(planner.cloud_fallback('x',[astra,opus,sol])[0]['id'],'claude:opus')
         opus['used']=90
         self.assertEqual(planner.cloud_fallback('x',[astra,opus,sol])[0]['id'],'codex:gpt-6.1-sol')

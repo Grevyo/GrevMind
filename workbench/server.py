@@ -497,7 +497,7 @@ def agent_list():
         for model in agent.models():
             if agent.id+':'+model['id'] in planner.CLOUD:cloud_ready=True;levels+=[effort for effort in model['efforts'] if effort not in levels]
     found.append({'id':'grevmind-cloud','name':'Cloud','kind':'router','ready':cloud_ready,
-                  'status':'Opus, Astra and Sol only; Sonnet picks who' if cloud_ready else 'Sign Codex or Claude in first','models':[
+                  'status':'Opus, Astra and Sol only; Sol 6.1 picks who' if cloud_ready else 'Sign Codex or Claude in first','models':[
                       {'id':'light','name':'Astra on Light','efforts':levels,'default_effort':''},
                       {'id':'same','name':'Astra uses this effort','efforts':levels,'default_effort':''}],'usage':None,'working':found[0]['working']})
     for agent in agents.AGENTS.values():

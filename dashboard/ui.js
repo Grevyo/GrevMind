@@ -8,10 +8,12 @@ const nav=document.querySelector('.gm-nav');
 if(nav)nav.querySelectorAll('a').forEach(a=>a.classList.toggle('on',a.getAttribute('href')===location.pathname));
 const menu=document.getElementById('menu'),side=document.getElementById('side');
 if(menu&&side){document.body.classList.add('has-side');menu.onclick=()=>side.classList.toggle('open');
-  // On a phone the sidebar slides over the page: tapping the dimmed space beside it closes it.
-  const scrim=el('div','gm-scrim');scrim.onclick=()=>side.classList.remove('open');document.body.append(scrim);
-  let was=side.classList.contains('open');
-  new MutationObserver(()=>{const now=side.classList.contains('open');if(now===was)return;was=now;scrim.classList.toggle('on',now);if(matchMedia('(max-width:820px)').matches)sound(now?'open':'close')}).observe(side,{attributes:true,attributeFilter:['class']})}
+  // On a phone sidebars slide over the page: tapping the dimmed space beside one closes it.
+  const drawers=[side,...document.querySelectorAll('.drawer')];
+  const scrim=el('div','gm-scrim');scrim.onclick=()=>drawers.forEach(d=>d.classList.remove('open'));document.body.append(scrim);
+  drawers.forEach(d=>{let was=d.classList.contains('open');
+    new MutationObserver(()=>{const now=d.classList.contains('open');if(now===was)return;was=now;scrim.classList.toggle('on',drawers.some(x=>x.classList.contains('open')));
+      if(matchMedia('(max-width:820px)').matches)sound(now?'open':'close')}).observe(d,{attributes:true,attributeFilter:['class']})})}
 const LABEL={awake:'Awake',asleep:'Asleep',waking:'Waking up',saving:'Going to sleep',stopping:'Going to sleep'};
 async function state(){const box=document.getElementById('gmState');if(!box)return;
   try{const r=await fetch('/api/state',{cache:'no-store'});const s=r.ok?await r.json():null;const st=s&&s.state||'unknown';

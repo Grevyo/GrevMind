@@ -10,9 +10,10 @@ ROSTER_FILE=pathlib.Path(__file__).with_name('roster.json')
 ROSTER_EDITS=pathlib.Path(os.environ.get('WORK_DIR','/work'))/'.grevmind'/'roster.json'
 PLANNERS=[('codex','gpt-6.1-sol','low'),('claude','opus','low')]
 PLAN_SECONDS=900
-# Cloud mode: only these do the work, and Sonnet picks between them (Sol once Claude's allowance runs low).
+# Cloud mode: only these do the work, and Sol 6.1 picks between them (Sonnet once Codex's allowance runs low),
+# which keeps Claude's allowance for Opus.
 CLOUD=('claude:opus','codex:gpt-6-astra','codex:gpt-6.1-sol')
-PICKERS=[('claude','sonnet','low'),('codex','gpt-6.1-sol','low')]
+PICKERS=[('codex','gpt-6.1-sol','low'),('claude','sonnet','low')]
 RUNNING_LOW=80
 ASTRA='codex:gpt-6-astra'
 
@@ -148,7 +149,7 @@ def fallback(request,workers):
 def cloud(workers):return [worker for worker in workers if worker['id'] in CLOUD]
 
 def picker(workers):
-    """Who picks in cloud mode: Sonnet, unless Claude is running low, then Sol 6.1."""
+    """Who picks in cloud mode: Sol 6.1, unless Codex is running low, then Sonnet."""
     for agent,model,effort in PICKERS:
         worker=next((w for w in workers if w['agent']==agent and w['model']==model),None)
         if worker and worker.get('used',0)<RUNNING_LOW:return worker,(effort if effort in worker['efforts'] else '')
