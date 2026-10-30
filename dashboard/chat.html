@@ -91,12 +91,25 @@ textarea{display:block;width:100%;resize:none;max-height:40vh;min-height:52px;pa
 #go svg{width:18px;height:18px}
 .foot{max-width:800px;margin:8px auto 0;text-align:center;font-size:11px;color:var(--dim)}
 
+/* GrevMind Cloud: the same green (ChatGPT/Codex) and orange (Claude) as the Code page's allowance cards. */
+body.cloud #modelBtn i,.opt[data-id="grevmind-cloud"] .mark{background:linear-gradient(135deg,#10b981 50%,#e07a50 50%)}
+.msg.bot[data-agent]{--agent:#10b981;--agent-tint:#10b9810b}.msg.bot[data-agent=claude]{--agent:#e07a50;--agent-tint:#e07a500b}
+.msg.bot[data-agent] .bubble{border-left:3px solid var(--agent);background:var(--agent-tint);padding:8px 14px 10px}
+.msg.bot[data-agent] .who b{color:var(--agent)}
+.msg.bot[data-agent=claude]{margin-left:24px}
+.check{display:flex;align-items:center;gap:8px;margin:-10px 0 22px 42px;padding:7px 12px;border:1px solid #e07a50;background:#e07a500b;color:#f5c5ae;cursor:pointer;font-size:13px}
+.check:hover{background:#e07a5022}.check::before{content:"";width:8px;height:8px;background:#e07a50}
+#cloudUsage{max-width:800px;margin:8px auto 0;display:none;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+body.cloud #cloudUsage{display:grid}
+
 @media (max-width:820px){
   aside{position:fixed;top:0;bottom:0;left:0;z-index:6;transform:translateX(-100%);transition:transform .18s;background:#0b0e18}
   aside.open{transform:none;box-shadow:0 0 60px #000}
   .chips{grid-template-columns:1fr}.hint{display:none}.hello{margin-top:5vh}.hello img{width:90px;height:90px}
   #log{padding:18px 12px 8px}form{padding:6px 10px 12px}.msg.user .bubble{max-width:90%}
+  .msg.bot[data-agent=claude]{margin-left:0}.check{margin-left:0}
 }
+@media (max-width:420px){#cloudUsage{grid-template-columns:1fr}}
 </style><link rel="stylesheet" href="/ui.css"></head>
 <body>
 <!--GM-HEADER-->
@@ -113,7 +126,8 @@ textarea{display:block;width:100%;resize:none;max-height:40vh;min-height:52px;pa
         <button id="go" type="submit" aria-label="Send" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
       </div>
     </div>
-    <div class="foot">Runs entirely on your Zima. Code from the coder is never run for you.</div>
+    <div id="cloudUsage" aria-label="ChatGPT and Claude usage"></div>
+    <div class="foot" id="foot">Runs entirely on your Zima. Code from the coder is never run for you.</div>
   </form>
 </main></div>
 <script src="/ui.js"></script>
@@ -126,7 +140,10 @@ function localStorageGet(k){try{return localStorage.getItem('gm-'+k)}catch(e){re
 function localStorageSet(k,v){try{localStorage.setItem('gm-'+k,v)}catch(e){}}
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
 function safeUrl(u){try{const p=new URL(u);return (p.protocol==='http:'||p.protocol==='https:')?p.href:null}catch(e){return null}}
-function modelName(id){const m=models.find(m=>m.id===id);return m?m.name:({'grevmind':'GrevMind Auto','grevmind-deep':'GrevMind Deep','grevmind-coder':'GrevMind Coder'}[id]||'GrevMind')}
+function modelName(id){const m=models.find(m=>m.id===id);return m?m.name:({'grevmind':'GrevMind Auto','grevmind-deep':'GrevMind Deep','grevmind-coder':'GrevMind Coder','grevmind-cloud':'GrevMind Cloud'}[id]||'GrevMind')}
+// GrevMind Cloud replies are stored as grevmind-cloud:codex (ChatGPT) or grevmind-cloud:claude.
+const CLOUD='grevmind-cloud',SPEAKER={codex:'ChatGPT',claude:'Claude'};
+function speaker(used){const s=(used||'').startsWith(CLOUD+':')?used.slice(CLOUD.length+1):'';return SPEAKER[s]?s:''}
 
 // Small, safe Markdown subset: text only ever enters the DOM through textContent.
 function link(text,url){const u=safeUrl(url);if(!u)return document.createTextNode(text);const a=el('a',null,text);a.href=u;a.target='_blank';a.rel='noopener noreferrer';return a}
@@ -178,8 +195,9 @@ function add(role,content,done=true,used=null){
   const m=el('div','msg '+(role==='user'?'user':'bot'));
   if(role==='user'){const b=el('div','bubble',content);m.append(b);wrap.append(m);scroll();return b}
   const avatar=el('img','avatar');avatar.src='/logo.png';avatar.alt='';
-  const bubble=el('div','bubble');const who=el('div','who');who.append(el('b',null,'GrevMind'));
-  if(used&&used!=='grevmind')who.append(el('span','tag',modelName(used).replace('GrevMind ','')));
+  const bubble=el('div','bubble');const who=el('div','who'),by=speaker(used);
+  if(by){m.dataset.agent=by;who.append(el('b',null,SPEAKER[by]),el('span','tag',by==='claude'?'Checking ChatGPT':'GrevMind Cloud'))}
+  else{who.append(el('b',null,'GrevMind'));if(used&&used!=='grevmind')who.append(el('span','tag',modelName(used).replace('GrevMind ','')))}
   const body=el('div');render(body,content,done);bubble.append(who,body);m.append(avatar,bubble);wrap.append(m);scroll();return body}
 function scroll(){const log=$('log');log.scrollTop=log.scrollHeight}
 
@@ -210,10 +228,24 @@ async function open(id,used,again){
   if(used&&models.some(m=>m.id===used))choose(used);
   const r=await api('/api/chats/'+id);if(!r.ok){current=null;welcome();list();return}
   const items=await r.json();$('msgs').textContent='';if(!items.length)welcome();
+  // Opened from a link: carry on in the mode the chat was last sent in, so a Cloud chat stays in the cloud.
+  const sent=[...items].reverse().find(m=>m.role==='user');if(!used&&sent&&models.some(m=>m.id===sent.model))choose(sent.model);
   items.forEach(m=>{const b=add(m.role,m.content,true,m.model);if(m.role==='assistant'&&!m.complete)b.append(el('div','note','(reply was cut short)'))});
   list();scroll();if(!matchMedia('(max-width:820px)').matches)$('box').focus();
   // Still being answered (sent from here earlier, or another device): pick the reply up where it is.
-  const last=items[items.length-1];if(last&&last.role==='user'&&await follow('/api/chats/'+id+'/live',{},()=>add('assistant','',false,last.model))==='none'&&!again&&current===id)open(id,used,true)}
+  const last=items[items.length-1];
+  if(last&&last.role==='user'&&await follow('/api/chats/'+id+'/live',{},()=>add('assistant','',false,last.model===CLOUD?CLOUD+':codex':last.model))==='none'&&!again&&current===id)return open(id,used,true);
+  // Claude may already be checking this answer, from here earlier or another device.
+  if(last&&speaker(last.model)==='codex')await follow('/api/chats/'+id+'/live',{},()=>add('assistant','',false,CLOUD+':claude'));
+  checkOffer()}
+
+// Claude only checks an answer when Grev presses this, never on its own.
+function checkOffer(){
+  document.querySelectorAll('.check').forEach(b=>b.remove());
+  const last=$('msgs').lastElementChild;if(busy||!current||!last||last.dataset.agent!=='codex')return;
+  const b=el('button','check','Have Claude check this');b.type='button';
+  b.onclick=async()=>{b.remove();await follow('/api/chats/'+current+'/check',{method:'POST'},()=>add('assistant','',false,CLOUD+':claude'));list();checkOffer()};
+  $('msgs').append(b);scroll()}
 
 function setBusy(on){busy=on;$('go').innerHTML=on?STOP:SEND;$('go').classList.toggle('stop',on);$('go').setAttribute('aria-label',on?'Stop':'Send');ready()}
 /* Read a reply's events into a new bubble. The reply runs on the Zima whatever this page does:
@@ -241,9 +273,9 @@ async function follow(path,options,bubble){
       else if(lost&&!controller.signal.aborted)body.append(el('div','note','Lost the connection; GrevMind is still answering. It will show here when you come back.'))}}}
 async function sendMessage(text){
   if(!current){current=(await (await api('/api/chats',{method:'POST'})).json()).id;history.replaceState(null,'','/chat#'+current)}
-  const used=model;add('user',text);GM.sound('send');scroll();
-  await follow('/api/chats/'+current+'/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:text,model:used})},()=>add('assistant','',false,used));
-  list();scroll()}
+  const used=model;document.querySelectorAll('.check').forEach(b=>b.remove());add('user',text);GM.sound('send');scroll();
+  await follow('/api/chats/'+current+'/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:text,model:used})},()=>add('assistant','',false,used===CLOUD?CLOUD+':codex':used));
+  list();checkOffer();scroll()}
 // Back from another app or tab: the stream may have been cut, so reload the chat (and any reply still going).
 let hiddenAt=0;
 document.addEventListener('visibilitychange',()=>{if(document.hidden){hiddenAt=Date.now();return}
@@ -252,7 +284,16 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden){hiddenAt=D
 // Model picker
 function choose(id){model=id;localStorageSet('model',id);$('modelName').textContent=modelName(id);
   document.querySelectorAll('.opt').forEach(o=>o.classList.toggle('on',o.dataset.id===id));
-  $('box').placeholder=id==='grevmind-coder'?'Ask the coder…':id==='grevmind-deep'?'Ask something worth thinking about…':'Message GrevMind'}
+  $('box').placeholder=id==='grevmind-coder'?'Ask the coder…':id==='grevmind-deep'?'Ask something worth thinking about…':id===CLOUD?'Message GrevMind Cloud':'Message GrevMind';
+  const cloud=id===CLOUD;document.body.classList.toggle('cloud',cloud);
+  $('foot').textContent=cloud?'GrevMind Cloud sends this chat to ChatGPT, and to Claude when you ask it to check. Code is never run for you.':'Runs entirely on your Zima. Code from the coder is never run for you.';
+  if(cloud)cloudUsage()}
+// The same Codex and Claude allowance cards as the Code page, from the workbench.
+async function cloudUsage(){
+  let team=[];try{const r=await api('/api/code/agents');if(r.ok)team=await r.json()}catch(e){}
+  if(!Array.isArray(team))team=[];
+  $('cloudUsage').replaceChildren(...['codex','claude'].map(id=>GM.allowance({...(team.find(a=>a.id===id)||{id}),name:SPEAKER[id]})))}
+setInterval(()=>{if(model===CLOUD&&!document.hidden)cloudUsage()},60000);
 async function loadModels(){
   try{models=await (await api('/api/models')).json()}catch(e){models=[{id:'grevmind',name:'GrevMind Auto',description:''}]}
   const box=$('models');box.textContent='';

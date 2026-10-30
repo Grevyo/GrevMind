@@ -6,7 +6,7 @@ import hmac,json,os,pathlib,re,shutil,signal,subprocess,sys,tempfile,threading,t
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import parse_qs,urlsplit
 sys.path.insert(0,str(pathlib.Path(__file__).parent))
-import agents,planner
+import agents,cloudchat,planner
 
 WORK=pathlib.Path(os.environ.get('WORK_DIR','/work'))
 STATE=WORK/'.grevmind'
@@ -635,6 +635,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data=self.body()
             if pieces==['projects']:return self.send(200,{'slug':create(data)})
+            if pieces==['chat']:return self.chat(data)
             if pieces and pieces[0]=='folders' and len(pieces)<=2:return self.send(200,folder_action(pieces,data))
             if len(pieces)==3 and pieces[0]=='archive' and pieces[2]=='restore':return self.send(200,{'slug':restore(pieces[1])})
             if len(pieces)==3 and pieces[0]=='projects':
@@ -659,6 +660,18 @@ class Handler(BaseHTTPRequestHandler):
         except KeyError:return self.send(404,{'error':'No such project'})
         except (ValueError,RuntimeError,subprocess.TimeoutExpired) as error:return self.send(400,{'error':str(error)})
         self.send(404,{'error':'Not found'})
+    def chat(self,data):
+        """GrevMind Cloud for the Chat page: new-line JSON events. Failures before the model starts are a plain 400."""
+        events=cloudchat.reply(data.get('agent'),data.get('turns'),agent_env())
+        first=next(events)
+        self.send_response(200);self.send_header('Content-Type','application/x-ndjson');self.send_header('Cache-Control','no-store');self.end_headers()
+        self.close_connection=True
+        try:
+            # The dashboard hangs up when Grev presses Stop; closing the generator stops the model.
+            self.wfile.write((json.dumps(first)+'\n').encode());self.wfile.flush()
+            for event in events:self.wfile.write((json.dumps(event)+'\n').encode());self.wfile.flush()
+        except OSError:pass
+        finally:events.close()
     def claim(self,project,job):
         with CHANGED:
             if project.slug in RUNS:raise ValueError(RUNS[project.slug].agent.name+' is already working on this project')

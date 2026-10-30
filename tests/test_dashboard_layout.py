@@ -294,6 +294,48 @@ class DashboardLayoutTests(unittest.TestCase):
                     self.page.locator('#officeMin').click();self.assertNotIn('open',self.page.locator('#studio').get_attribute('class'))
                 self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width)
         self.assertEqual(self.errors,[])
+    def test_chat_cloud_mode_colours_check_button_and_usage(self):
+        chat_id='c'*32;saved=[{'role':'user','content':'Best pizza?','complete':True,'model':'grevmind-cloud'},
+            {'role':'assistant','content':'Pineapple is elite.\n\n---\n*Model: ChatGPT · Sol 6.1 · GrevMind Cloud*','complete':True,'model':'grevmind-cloud:codex'}]
+        self.usage_team=[{'id':'codex','name':'Codex','kind':'cloud','ready':True,'usage':{'windows':[{'label':'5h','used':30,'resets_at':None}]}},
+                         {'id':'claude','name':'Claude','kind':'cloud','ready':True,'usage':{'windows':[{'label':'week','used':60,'resets_at':None}]}}]
+        checks=[]
+        def chats(route):
+            path=urlsplit(route.request.url).path
+            if path=='/api/models':return route.fulfill(body=json.dumps([{'id':'grevmind','name':'GrevMind Auto','description':''},{'id':'grevmind-cloud','name':'GrevMind Cloud','description':'ChatGPT answers first; Claude checks it when you ask'}]),content_type='application/json')
+            if path=='/api/chats':return route.fulfill(body=json.dumps([{'id':chat_id,'title':'Best pizza?','updated':1,'model':'grevmind-cloud','folder':None,'archived':False,'pinned':False}]),content_type='application/json')
+            if path.endswith('/live'):return route.fulfill(status=204,body='')
+            if path.endswith('/check'):
+                checks.append(route.request.method)
+                saved.append({'role':'assistant','content':'Actually, margherita.','complete':True,'model':'grevmind-cloud:claude'})
+                return route.fulfill(body='{"text":"Actually, "}\n{"text":"margherita."}\n{"done":true}\n',content_type='application/x-ndjson')
+            route.fulfill(body=json.dumps(saved),content_type='application/json')
+        self.page.route('**/api/models',chats);self.page.route('**/api/chats**',chats)
+        for width in [1440,390]:
+            with self.subTest(width=width):
+                del saved[2:];checks.clear()
+                self.page.goto('about:blank');self.open('/chat#'+chat_id,width);self.page.wait_for_timeout(200)
+                self.assertEqual(self.page.locator('#modelName').inner_text(),'GrevMind Cloud')
+                self.assertIn('ChatGPT',self.page.locator('#foot').inner_text())
+                chatgpt=self.page.locator('.msg[data-agent="codex"]')
+                self.assertIn('ChatGPT',chatgpt.locator('.who').inner_text());self.assertIn('ChatGPT · Sol 6.1',chatgpt.locator('.meta').inner_text())
+                self.assertEqual(chatgpt.locator('.bubble').evaluate('e=>getComputedStyle(e).borderLeftColor'),'rgb(16, 185, 129)')
+                # Both allowance cards, the same component as Code, named as in the chat.
+                cards=self.page.locator('#cloudUsage .gm-allowance');expect(cards).to_have_count(2)
+                self.assertEqual(cards.nth(0).get_attribute('data-agent'),'codex');self.assertIn('ChatGPT',cards.nth(0).inner_text());self.assertIn('Claude',cards.nth(1).inner_text())
+                self.assertEqual(checks,[])  # Claude never runs by itself
+                button=self.page.get_by_role('button',name='Have Claude check this');expect(button).to_be_visible()
+                self.page.wait_for_timeout(300);self.page.screenshot(path=str(ROOT.parent/'runtime'/('chat-cloud-offer-%d.png'%width)));button.click()
+                claude=self.page.locator('.msg[data-agent="claude"]');expect(claude).to_contain_text('Actually, margherita.')
+                self.assertEqual(checks,['POST']);self.assertIn('Claude',claude.locator('.who b').inner_text())
+                self.assertEqual(claude.locator('.bubble').evaluate('e=>getComputedStyle(e).borderLeftColor'),'rgb(224, 122, 80)')
+                expect(button).to_have_count(0)  # one check per answer
+                self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width)
+                self.page.wait_for_timeout(300);self.page.screenshot(path=str(ROOT.parent/'runtime'/('chat-cloud-%d.png'%width)))
+                # Back to local GrevMind: no cards, and the Zima-only promise returns.
+                self.page.locator('#modelBtn').click();self.page.locator('.opt[data-id="grevmind"]').click()
+                expect(self.page.locator('#cloudUsage')).to_be_hidden();self.assertIn('entirely on your Zima',self.page.locator('#foot').inner_text())
+        self.assertEqual(self.errors,[])
     def test_corrupt_storage_and_escape_cancel(self):
         self.open('/chat');self.page.evaluate("localStorage.setItem('gm-ui-layout-v1-/chat-desktop','{bad')")
         self.page.reload();self.arrange('Main panels');self.page.keyboard.press('Escape')
