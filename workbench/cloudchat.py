@@ -1,6 +1,6 @@
 """GrevMind Cloud in Chat: ChatGPT (through Codex) answers as GrevMind, and Claude checks that answer
 only when Grev asks. Both run read-only in an empty folder: no project, no private profile, no Discord."""
-import json,os,pathlib,queue,signal,subprocess,tempfile,threading
+import json,os,pathlib,queue,re,signal,subprocess,tempfile,threading
 import agents,planner
 
 SOUL=pathlib.Path(os.environ.get('SOUL_FILE',str(pathlib.Path(os.environ.get('WORK_DIR','/work'))/'grevmind'/'config'/'SOUL.md')))
@@ -65,6 +65,15 @@ def worker(agent):
     if not chosen:raise RuntimeError(NAMES[agent]+' is not available right now: sign it in on the Code page, or wait for its allowance to reset')
     return chosen,effort if effort in chosen['efforts'] else ''
 
+def failure(agent,said,errors):
+    last=errors[-1] if errors else ''
+    # Codex's own limit message pushes upgrades; say plainly whose limit it is and when it lifts.
+    if agent=='codex' and 'usage limit' in last.lower():
+        when=re.search(r'try again at (.+?)\.?\s*$',last)
+        return ("ChatGPT's allowance is used up. GrevMind can only reach ChatGPT through your Codex sign-in, so chat shares Codex's limit. "
+                +('It lifts at '+when.group(1)+'.' if when else 'Try again when it resets.'))
+    return NAMES[agent]+' did not '+('finish its' if said else 'give an')+' answer'+(': '+last[:300] if last else '.')
+
 def reply(agent,turns,env):
     """Yield {'model'}, then {'text'} pieces as the model writes, or an {'error'}. Closing the generator stops the model."""
     if agent not in MODELS:raise ValueError('Pick ChatGPT or Claude')
@@ -98,7 +107,7 @@ def reply(agent,turns,env):
                         yield {'text':('\n\n' if said else '')+event['text'].strip()};said=True
                     elif event['type']=='error':errors.append(event['text'])
             code=process.wait()
-            if not said or code:yield {'error':NAMES[agent]+' did not '+('finish its' if said else 'give an')+' answer'+(': '+errors[-1][:300] if errors else '.')}
+            if not said or code:yield {'error':failure(agent,said,errors)}
         finally:
             timer.cancel()
             if process.poll() is None:kill();process.wait()

@@ -414,7 +414,8 @@ class CloudModeTests(GrevMindTests):
 CLOUD_FAKE=textwrap.dedent('''
     import json,os,sys
     prompt=sys.stdin.read()
-    if 'FAIL' in prompt:print(json.dumps({'type':'turn.failed','error':{'message':'usage limit'}}),flush=True);sys.exit(1)
+    if 'LIMIT' in prompt:print(json.dumps({'type':'turn.failed','error':{'message':'You\u2019ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 1:03 AM.'}}),flush=True);sys.exit(1)
+    if 'FAIL' in prompt:print(json.dumps({'type':'turn.failed','error':{'message':'boom'}}),flush=True);sys.exit(1)
     said={'folder':os.getcwd(),'files':os.listdir('.'),'prompt':prompt,'args':sys.argv[1:]}
     print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps(said)}}),flush=True)
 ''')
@@ -459,7 +460,10 @@ class CloudChatTests(unittest.TestCase):
         self.workers=[{'id':'codex:gpt-6-astra','agent':'codex','model':'gpt-6-astra','name':'Astra 6','efforts':[]}]
         events=list(cloudchat.reply('codex',[{'role':'user','content':'FAIL'}],dict(os.environ)))
         self.assertEqual(events[0],{'model':'ChatGPT · Astra 6'})  # Sol missing: the next Codex model, without an effort it lacks
-        self.assertEqual(events[-1],{'error':'ChatGPT did not give an answer: usage limit'})
+        self.assertEqual(events[-1],{'error':'ChatGPT did not give an answer: boom'})
+        # Grev's first real Cloud message: Codex's limit, which ChatGPT chat shares. Said plainly, with no upgrade pitch.
+        events=list(cloudchat.reply('codex',[{'role':'user','content':'LIMIT'}],dict(os.environ)))
+        self.assertEqual(events[-1],{'error':"ChatGPT's allowance is used up. GrevMind can only reach ChatGPT through your Codex sign-in, so chat shares Codex's limit. It lifts at 1:03 AM."})
     def test_long_chats_keep_the_latest_turns(self):
         turns=[{'role':'user','content':'old '*9000},{'role':'assistant','by':'codex','content':'reply'},{'role':'user','content':'newest'}]
         text=cloudchat.prompt('codex',turns)
