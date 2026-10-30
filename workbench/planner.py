@@ -183,13 +183,13 @@ def assignment(named):
     return ('\n\nThe user gave parts of this to models by name: '+'; '.join(w['name']+' ('+w['id']+')' for w in named)+
             '. The part after each name (for example "Astra: ...") is that model\'s step and must go to it; plan the rest as usual.')
 
-def cloud_triage(folder,env,request,brief,handoff,workers,worker,effort,note=lambda text:None,hold=lambda process:None,asked=None,named=(),settings=None):
+def cloud_triage(folder,env,request,brief,handoff,workers,worker,effort,note=lambda text:None,hold=lambda process:None,asked=None,named=(),settings=None,spent=lambda usage:None):
     text=CLOUD_TRIAGE.format(low=RUNNING_LOW,workers=listing(workers),brief=agents.clip(brief,2500),handoff=agents.clip(handoff,2500),request=agents.clip(request,8000))
     if named:text+=assignment(named)+' Keep each "Name:" part and its name in the tidied prompt, and set decision to "plan".'
     elif asked:text+='\n\nThe user addressed this to '+asked['name']+' ('+asked['id']+') by name, so that model will do it: write the tidied prompt for it, leave the name off the front, and set worker to that id.'
     fixed=efforts_note(settings or {})
     if fixed:text+='\n\n'+fixed
-    return ask(folder,env,worker,effort,text,note,hold,seconds=240)
+    return ask(folder,env,worker,effort,text,note,hold,seconds=240,spent=spent)
 
 def efforts_note(settings):
     """What the picker is told about efforts the user has already set, so its reason doesn't promise a different one."""
@@ -229,7 +229,7 @@ def plan_command(worker,effort):
           '--disallowedTools','Edit','Write','MultiEdit','NotebookEdit','Bash']
     return args+(['--effort',effort] if effort else [])
 
-def ask(folder,env,worker,effort,text,note=lambda text:None,hold=lambda process:None,seconds=PLAN_SECONDS):
+def ask(folder,env,worker,effort,text,note=lambda text:None,hold=lambda process:None,seconds=PLAN_SECONDS,spent=lambda usage:None):
     """Run a cloud worker read-only on text and return the JSON object it answers with."""
     agent=agents.AGENTS[worker['agent']]
     process=subprocess.Popen(plan_command(worker,effort),cwd=folder,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
@@ -246,6 +246,7 @@ def ask(folder,env,worker,effort,text,note=lambda text:None,hold=lambda process:
             for event in agent.parse(line):
                 if event['type']=='text':said=event['text']
                 elif event['type']=='tool':note(worker['name']+' is reading: '+event['label'][:80])
+                elif event['type']=='tokens':spent(event['usage'])
         process.wait(timeout=seconds)
     finally:
         if process.poll() is None:process.kill()
@@ -254,9 +255,9 @@ def ask(folder,env,worker,effort,text,note=lambda text:None,hold=lambda process:
     if start<0 or end<start:raise ValueError(worker['name']+' did not answer with JSON')
     return json.loads(said[start:end+1])
 
-def write_plan(folder,env,request,brief,handoff,workers,worker,effort,note=lambda text:None,hold=lambda process:None):
+def write_plan(folder,env,request,brief,handoff,workers,worker,effort,note=lambda text:None,hold=lambda process:None,spent=lambda usage:None):
     text=PLAN.format(workers=listing(workers),brief=agents.clip(brief,4000),handoff=agents.clip(handoff,4000),request=agents.clip(request,12000))
-    return ask(folder,env,worker,effort,text,note,hold)
+    return ask(folder,env,worker,effort,text,note,hold,spent=spent)
 
 def tidy(plan,workers):
     """Keep a plan to workers, efforts and step order that are actually possible."""

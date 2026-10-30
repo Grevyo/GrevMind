@@ -2,7 +2,7 @@
 how to read its JSON events, which models and effort levels it offers, and how
 much of its subscription allowance is left. Logins belong to the user; this
 module only reads what the CLIs saved after the user signed in."""
-import hashlib,json,math,os,pathlib,re,shlex,threading,time,urllib.error,urllib.request
+import datetime,hashlib,json,math,os,pathlib,re,shlex,threading,time,urllib.error,urllib.request
 from email.utils import parsedate_to_datetime
 
 HOME=pathlib.Path(os.environ.get('HOME','/home/agent'))
@@ -24,6 +24,12 @@ def shell(command):
     except ValueError:return wrapped.group(1)
     return parts[0] if len(parts)==1 else wrapped.group(1)
 
+def epoch(value):
+    """A reset time as seconds: Codex gives numbers, Claude ISO strings."""
+    if isinstance(value,(int,float)) and math.isfinite(value):return float(value)
+    try:return datetime.datetime.fromisoformat(str(value).replace('Z','+00:00')).timestamp()
+    except ValueError:return None
+
 def efforts(values):return [{'id':value,'name':EFFORT_NAMES.get(value,value.title())} for value in values]
 
 def get_json(url,headers=None,timeout=3):
@@ -35,7 +41,7 @@ class Agent:
     stdin=True  # False: the prompt goes last on the command line instead
     def ready(self):return True,'Ready'
     def models(self):return []
-    def usage(self):return None
+    def usage(self,since=0):return None
     def command(self,model,effort,session):raise NotImplementedError
     def parse(self,line):return []
 
@@ -97,7 +103,7 @@ class Codex(Agent):
         if what=='todo_list':return [{'type':'tool','label':'Updated its plan','detail':'\n'.join(('[x] ' if task.get('completed') else '[ ] ')+str(task.get('text','')) for task in item.get('items') or [])}]
         if what=='error':return [{'type':'error','text':item.get('message','')}]
         return []
-    def usage(self):
+    def usage(self,since=0):
         # Codex writes your plan's rate limits into its session logs after each turn.
         files=sorted((HOME/'.codex'/'sessions').rglob('*.jsonl'),key=lambda path:path.stat().st_mtime,reverse=True)[:5] if (HOME/'.codex'/'sessions').exists() else []
         for path in files:
@@ -117,7 +123,12 @@ class Codex(Agent):
                     minutes=window.get('window_minutes') or 0
                     windows.append({'label':'5h' if minutes and minutes<=300 else 'week' if minutes>=10000 else (str(minutes//60)+'h' if minutes else key),
                                     'used':round(float(window['used_percent'])),'resets_at':resets})
-                if windows:return {'windows':windows,'checked':when}
+                if not windows:continue
+                # Codex only reports after a turn, so a window that has reset since would otherwise show its old figure for hours.
+                now=time.time();gone=[w for w in windows if (epoch(w['resets_at']) or now+1)<=now]
+                result={'windows':[w for w in windows if w not in gone],'checked':when}
+                if gone:result['reason']="Codex's "+' and '.join({'5h':'5-hour','week':'weekly'}.get(w['label'],w['label']) for w in gone)+' limit has reset since its last reading. Codex reports usage again after its next turn.'
+                return result
         return None
 
 class Claude(Agent):
@@ -127,6 +138,7 @@ class Claude(Agent):
     _usage=(0,None)
     _usage_until=0
     _usage_token=None
+    _usage_ok=False
     _usage_lock=threading.Lock()
     def credentials(self):
         try:return json.loads((HOME/'.claude'/'.credentials.json').read_text()).get('claudeAiOauth') or {}
@@ -164,22 +176,28 @@ class Claude(Agent):
     def tool(name,data):
         path=str(data.get('file_path') or data.get('path') or '')
         if name=='Bash':return {'type':'tool','label':'Ran '+str(data.get('command','')),'detail':''}
-        if name in ('Edit','Write','MultiEdit','NotebookEdit'):return {'type':'tool','label':'Edited '+path.rsplit('/',1)[-1],'detail':path}
+        if name in ('Edit','Write','MultiEdit','NotebookEdit'):
+            # Show what changed, as Codex's file list and the desktop apps do, not just the file name.
+            edits=data.get('edits') or [data]
+            change='\n'.join(('\n'.join('- '+line for line in str(e.get('old_string','')).splitlines())+'\n' if e.get('old_string') else '')
+                              +'\n'.join('+ '+line for line in str(e.get('new_string',e.get('content',e.get('new_source',''))) or '').splitlines()) for e in edits if isinstance(e,dict))
+            return {'type':'tool','label':'Edited '+path.rsplit('/',1)[-1],'detail':clip(path+('\n'+change if change.strip() else ''))}
         if name=='Read':return {'type':'tool','label':'Read '+path.rsplit('/',1)[-1],'detail':path}
         if name in ('Grep','Glob'):return {'type':'tool','label':'Searched for '+str(data.get('pattern','')),'detail':''}
         if name in ('WebSearch','WebFetch'):return {'type':'tool','label':'Looked online: '+str(data.get('query') or data.get('url') or ''),'detail':''}
         if name in ('TodoWrite','TaskCreate','TaskUpdate'):return {'type':'tool','label':'Updated its plan','detail':''}
         return {'type':'tool','label':'Used '+name,'detail':''}
-    def usage(self):
-        with Claude._usage_lock:return self._read_usage()
-    def _read_usage(self):
+    def usage(self,since=0):
+        with Claude._usage_lock:return self._read_usage(since)
+    def _read_usage(self,since=0):
         # A failed refresh must not silently erase the last real reading or hammer a limited endpoint.
         token=self.credentials().get('accessToken')
         identity=hashlib.sha256(token.encode()).digest() if token else None
         if identity!=Claude._usage_token:
-            Claude._usage=(0,None);Claude._usage_until=0;Claude._usage_token=identity
+            Claude._usage=(0,None);Claude._usage_until=0;Claude._usage_token=identity;Claude._usage_ok=False
         now=time.time();checked,cached=Claude._usage
-        if now<Claude._usage_until:return cached
+        # since: a turn that just finished wants a reading taken after it began, unless Claude is pushing back.
+        if now<Claude._usage_until and not (Claude._usage_ok and checked<since):return cached
         delay=60;windows=[];reason='Claude has not reported usage limits.'
         if not token:reason='Sign in to Claude to read usage.'
         else:
@@ -209,7 +227,7 @@ class Claude(Agent):
         elif cached and cached.get('windows'):
             result={**cached,'stale':True,'reason':reason}
         else:result={'windows':[],'reason':reason}
-        Claude._usage=(now,result);Claude._usage_until=now+delay
+        Claude._usage=(now,result);Claude._usage_until=now+delay;Claude._usage_ok=bool(windows)
         return result
 
 class Local(Agent):

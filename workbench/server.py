@@ -146,6 +146,24 @@ def options(said):
     """The choices a worker offered under its question ("Option: ..." lines), for the chat to show as buttons."""
     return [choice.strip('*_ ')[:120] for choice in OPTION.findall(said or '')][:4]
 
+def reading(agent,since=0):
+    try:return agent.usage(since)
+    except Exception:return None
+
+def allowance_change(before,after,started):
+    """How far each allowance window moved during a turn. Only a reading taken after the turn began counts,
+    and only against an earlier reading of the same window; anything else is unknown, never guessed."""
+    if not after or after.get('stale') or (after.get('checked') or 0)<=started:return []
+    old={w['label']:w for w in (before or {}).get('windows',[])}
+    found=[]
+    for window in after.get('windows',[]):
+        was=old.get(window['label']);change=None
+        if was and (before or {}).get('checked',0)<started and not (before or {}).get('stale'):
+            a,b=agents.epoch(was.get('resets_at')),agents.epoch(window.get('resets_at'))
+            if a and b and abs(a-b)<120 and window['used']>=was['used']:change=window['used']-was['used']
+        found.append({'label':window['label'],'used':window['used'],'change':change})
+    return found
+
 def agent_env():
     env={key:value for key,value in os.environ.items() if not key.startswith('WORKBENCH_')}
     env.update(NO_COLOR='1',TERM='dumb',DISABLE_AUTOUPDATER='1',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',GIT_TERMINAL_PROMPT='0')
@@ -175,7 +193,7 @@ class Run(threading.Thread):
     def work(self):
         project,agent=self.project,self.agent
         ensure_repo(project.dir);project.notes()
-        base=head(project.dir)
+        base=head(project.dir);before=reading(agent)
         meta=project.meta();sessions=meta.setdefault('sessions',{})
         mine=sessions.get(agent.id) or {}
         # Carry on the agent's own conversation when the model is unchanged; it then only needs the chat since its last turn.
@@ -185,10 +203,11 @@ class Run(threading.Thread):
             ok,said,found,error=self.call(prompt(project,agent,self.message,None,self.request),None)
         if error and not self.stopped:project.add(type='error',agent=agent.id,text=error)
         self.note('Saving a checkpoint')
+        spend=allowance_change(before,reading(agent,self.started),self.started)
         saved=checkpoint(project,agent,base,self.title)
         if saved:project.add(type='checkpoint',agent=agent.id,**saved)
         done=self.result=project.add(type='done',agent=agent.id,ok=ok and not self.stopped,stopped=self.stopped,seconds=round(time.time()-self.started),
-                         question=bool(ok and (said.rstrip().endswith('?') or options(said))),tokens=self.tokens,**({'options':options(said)} if ok and options(said) else {}))
+                         question=bool(ok and (said.rstrip().endswith('?') or options(said))),tokens=self.tokens,allowance=spend,**({'options':options(said)} if ok and options(said) else {}))
         meta=project.meta();meta.setdefault('sessions',{})
         if found:meta['sessions'][agent.id]={'id':found,'model':self.model,'last':done['n']}
         project.save_meta(meta)
@@ -301,7 +320,7 @@ class Route(Job):
     into steps that wait for the user's approval."""
     def __init__(self,project,message,cloud=None):
         # cloud: {'effort','astra'} for Cloud mode, where only Opus, Astra and Sol work and a cloud model picks.
-        super().__init__(project);self.message=message;self.cloud=cloud;self.routing=not cloud;self.cleaned='';self.named=[]
+        super().__init__(project);self.message=message;self.cloud=cloud;self.routing=not cloud;self.cleaned='';self.named=[];self.picker={}
         self.request=project.add(type='user',agent='grevmind',text=message,**({'cloud':True} if cloud else {}))['n']
     def work(self):
         project=self.project;ensure_repo(project.dir)
@@ -327,7 +346,9 @@ class Route(Job):
             judge=planner.picker(everyone);choice={}
             if judge:
                 self.note(judge[0]['name']+(' is tidying the prompt for '+wanted['name'] if wanted else ' is picking the right model'))
-                try:choice=self.readonly(lambda:planner.cloud_triage(project.dir,agent_env(),self.message,brief,handoff,workers,*judge,note=self.note,hold=self.hold,asked=wanted,named=named,settings=self.cloud))
+                # Picking spends the picker's allowance too, so its tokens are shown with the turn.
+                spent=lambda usage:self.picker.update(name=judge[0]['name'],tokens=usage)
+                try:choice=self.readonly(lambda:planner.cloud_triage(project.dir,agent_env(),self.message,brief,handoff,workers,*judge,note=self.note,hold=self.hold,asked=wanted,named=named,settings=self.cloud,spent=spent))
                 except Exception:choice={}
                 if isinstance(choice,dict):self.cleaned=str(choice.get('task') or '').strip()[:20000]
             picked=planner.check(choice,workers)
@@ -358,7 +379,7 @@ class Route(Job):
         if self.cloud:effort=planner.cloud_effort(worker,effort,self.cloud)
         notes=planner.useful(choice.get('notes'),self.message)
         message=(self.cleaned or self.message)+('\n\nNotes from GrevMind, the team\'s dispatcher:\n'+notes if notes else '')+self.original()
-        self.hand(worker,effort,message,self.message,reason=str(choice.get('reason') or '')[:300],**({'cleaned':self.cleaned,'original':self.message} if self.cleaned else {}))
+        self.hand(worker,effort,message,self.message,reason=str(choice.get('reason') or '')[:300],**({'cleaned':self.cleaned,'original':self.message} if self.cleaned else {}),**({'picker':self.picker} if self.picker else {}))
     def original(self):
         """The user's own words under a tidied prompt, so nothing they said is lost."""
         return '\n\nThe user\'s own words (the prompt above was tidied from these; if they disagree, the user\'s words win):\n'+self.message if self.cleaned else ''
@@ -368,7 +389,8 @@ class Route(Job):
         worker,effort=picked;folder=self.project.dir
         self.note(worker['name']+' is writing a plan')
         request=(self.cleaned or self.message)+self.original()+(planner.assignment(self.named) if self.named else '')
-        try:plan=planner.tidy(self.readonly(lambda:planner.write_plan(folder,agent_env(),request,brief,handoff,workers,worker,effort,note=self.note,hold=self.hold)),workers)
+        spent={}
+        try:plan=planner.tidy(self.readonly(lambda:planner.write_plan(folder,agent_env(),request,brief,handoff,workers,worker,effort,note=self.note,hold=self.hold,spent=spent.update)),workers)
         except Exception as error:
             if not self.stopped:self.project.add(type='error',agent='grevmind',text='The plan could not be written ('+str(error)[:200]+'), so GrevMind picked one worker instead.')
             return False
@@ -378,6 +400,8 @@ class Route(Job):
                 doer=next(w for w in workers if w['id']==step['worker']);step['effort']=planner.cloud_effort(doer,step['effort'],self.cloud)
         extra={'cloud':self.cloud} if self.cloud else {}
         if self.named:extra['named']=[w['id'] for w in self.named]
+        if spent:extra['tokens']=spent
+        if self.picker:extra['picker']=self.picker
         event=self.project.add(type='plan',agent='grevmind',planner=worker['name'],request=self.message,status='waiting',**extra,**plan)
         meta=self.project.meta();meta['plan']={'n':event['n'],'status':'waiting','done':[]};self.project.save_meta(meta)
         self.project.add(type='done',agent='grevmind',ok=True,plan=True,seconds=round(time.time()-self.started))

@@ -311,6 +311,37 @@ class DashboardLayoutTests(unittest.TestCase):
         self.page.goto('about:blank');self.open('/chat#'+chat_id);self.page.wait_for_timeout(200)
         self.assertEqual(self.page.locator('#modelName').inner_text(),'GrevMind Deep')
         self.assertEqual(self.errors,[])
+    def test_code_turns_show_their_usage_and_panels_refresh_when_a_run_ends(self):
+        self.usage_team=[{'id':'codex','name':'Codex','kind':'cloud','ready':True,'models':[],'usage':{'windows':[{'label':'5h','used':42,'resets_at':None}]}},
+                         {'id':'claude','name':'Claude','kind':'cloud','ready':True,'models':[]},{'id':'local','name':'Local coder','kind':'local','ready':True,'models':[]}]
+        events=[{'n':1,'type':'user','agent':'codex','text':'Make app.py','by':'grevmind','reason':'Opus is the favourite.','picker':{'name':'Sol 6.1','tokens':{'input_tokens':3000,'output_tokens':120}}},
+                {'n':2,'type':'done','agent':'codex','ok':True,'seconds':5,'tokens':{'input_tokens':48200,'cached_input_tokens':40100,'output_tokens':1200},'allowance':[{'label':'5h','used':42,'change':2},{'label':'week','used':51,'change':None}]},
+                {'n':3,'type':'done','agent':'claude','ok':True,'seconds':5,'tokens':{'input_tokens':10,'cache_read_input_tokens':9000,'cache_creation_input_tokens':500,'output_tokens':300},'allowance':[]},
+                {'n':4,'type':'done','agent':'local','ok':True,'seconds':5,'tokens':{},'allowance':[]}]
+        polls=[];agents=[]
+        def project(route):
+            path=urlsplit(route.request.url).path
+            if path=='/api/code/agents':agents.append(1);return route.fulfill(body=json.dumps(self.usage_team),content_type='application/json')
+            if path.endswith('/events'):
+                polls.append(1);busy=len(polls)==1
+                if len(polls)>2:return route.fulfill(status=503,body='{}')
+                return route.fulfill(body=json.dumps({'events':[],'handoff':'','running':{'agent':'codex','model':'','activity':'Thinking','started':0} if busy else None}),content_type='application/json')
+            route.fulfill(body=json.dumps({'name':'Demo','brief':'','handoff':'','running':None,'events':events}),content_type='application/json')
+        self.page.route('**/api/code/projects/demo**',project);self.page.route('**/api/code/agents',project)
+        for width in [1440,390]:
+            with self.subTest(width=width):
+                polls.clear();agents.clear();self.page.goto('about:blank');self.open('/code#demo',width)
+                lines=self.page.locator('.done .spend')
+                expect(lines).to_have_count(3)
+                self.assertEqual(lines.nth(0).inner_text(),'48.2k tokens in (40.1k cached) · 1.2k out · 5-hour +2% (now 42%) · weekly change not known (now 51%)')
+                self.assertEqual(lines.nth(1).inner_text(),'9.5k tokens in (9.0k cached) · 300 out · allowance change not reported')
+                self.assertEqual(lines.nth(2).inner_text(),'Tokens not reported · free, no allowance')
+                self.assertIn('Picking used Sol 6.1: 3.0k tokens in · 120 out',self.page.locator('.route').inner_text())
+                # The run that was going when the page opened finishes: the panels refresh at once, not up to a minute later.
+                self.page.wait_for_timeout(600);self.assertGreaterEqual(len(polls),2);self.assertGreaterEqual(len(agents),2)
+                self.page.screenshot(path=str(ROOT.parent/'runtime'/('code-usage-%d.png'%width)))
+                self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width)
+        self.assertEqual(self.errors,[])
     def test_corrupt_storage_and_escape_cancel(self):
         self.open('/chat');self.page.evaluate("localStorage.setItem('gm-ui-layout-v1-/chat-desktop','{bad')")
         self.page.reload();self.arrange('Main panels');self.page.keyboard.press('Escape')

@@ -297,6 +297,7 @@ details.steps summary::before{content:"›";transition:transform .15s;display:in
 .actions{display:flex;gap:6px;flex-wrap:wrap}
 .err{margin:0 0 14px 42px;color:var(--bad);font-size:13px;background:#f8717110;border:1px solid #f8717133;border-radius:10px;padding:8px 12px;white-space:pre-wrap}
 .done{margin:-6px 0 18px 42px;font-size:12px;color:var(--dim)}
+.spend{display:block;font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums;margin-top:2px}
 .ask{margin:-8px 0 18px 42px;font-size:13px;color:var(--warn)}
 .choices{display:flex;flex-wrap:wrap;gap:8px;margin:-10px 0 18px 42px}.choices button{text-align:left}.choices button.chosen{border-color:var(--warn);color:var(--warn)}.choices button:disabled:not(.chosen){opacity:.45}
 .working{display:flex;align-items:center;gap:10px;margin:0 0 16px;color:var(--muted);font-size:13px}
@@ -489,7 +490,7 @@ async function listen(id){
       if(!r.ok){await new Promise(s=>setTimeout(s,4000));continue}
       const data=await r.json();const near=nearBottom();
       data.events.forEach(show);if(data.events.length)last=data.events[data.events.length-1].n;
-      $('handoff').textContent=data.handoff;const was=!!running;setRunning(data.running);if(was&&!running)GM.sound('done');
+      $('handoff').textContent=data.handoff;const was=!!running;setRunning(data.running);if(was&&!running){GM.sound('done');loadTeam()}
       if(data.events.length||was!==!!running)projects();if(near)scroll()}
     catch(e){await new Promise(s=>setTimeout(s,4000))}}}
 function nearBottom(){const log=$('log');return log.scrollHeight-log.scrollTop-log.clientHeight<160}
@@ -538,23 +539,38 @@ function show(e){const wrap=$('msgs');const who=member(e.agent);
   if(e.type==='done'&&e.plan){wrap.append(el('div','done','GrevMind wrote a plan in '+ago(e.seconds)+' · nothing runs until you approve it'));return}
   if(e.type==='done'){
     if(stepNow&&e.ok&&plans[stepNow.plan])plans[stepNow.plan].done(stepNow.id);stepNow=null;
-    wrap.append(el('div','done',e.stopped?'Stopped '+who.name+' after '+ago(e.seconds):who.name+(e.ok?' finished in ':' gave up after ')+ago(e.seconds)));
+    const done=el('div','done',e.stopped?'Stopped '+who.name+' after '+ago(e.seconds):who.name+(e.ok?' finished in ':' gave up after ')+ago(e.seconds));
+    if(e.agent!=='grevmind')done.append(spendLine(e.tokens,e.allowance,who.kind));wrap.append(done);
     if(e.question)wrap.append(el('div','ask','✋ '+who.name+' has a question for you: '+(e.options?'pick one, or type your own answer below':'reply below')+' and it goes straight back to '+who.name));
     // The choices the worker offered: one click sends it as the answer.
     if(e.options){const row=el('div','choices');
       e.options.forEach(text=>{const b=el('button','ghost',text);b.type='button';
         b.onclick=()=>{if(running)return;row.querySelectorAll('button').forEach(x=>x.disabled=true);b.classList.add('chosen');$('box').value=text;grow();$('form').requestSubmit()};row.append(b)});
       wrap.append(row);choices=row}}}
+// What a turn used, as the worker reported it. Allowance moves only appear when they were measured, never guessed.
+function tokenCount(n){return n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?(n/1e3).toFixed(1)+'k':String(n)}
+function spendLine(tokens,allowance,kind){
+  const t=tokens||{},n=k=>Number(t[k])||0,claude='cache_read_input_tokens' in t||'cache_creation_input_tokens' in t;
+  const input=n('input_tokens')+(claude?n('cache_creation_input_tokens')+n('cache_read_input_tokens'):0),cached=n('cached_input_tokens')+n('cache_read_input_tokens'),out=n('output_tokens');
+  const parts=[input||out?tokenCount(input)+' tokens in'+(cached?' ('+tokenCount(cached)+' cached)':'')+' · '+tokenCount(out)+' out':'Tokens not reported'];
+  if(kind==='local')parts.push('free, no allowance');
+  else if(Array.isArray(allowance)){
+    if(!allowance.length)parts.push('allowance change not reported');
+    allowance.forEach(w=>parts.push(({'5h':'5-hour','week':'weekly'}[w.label]||w.label)+' '+(typeof w.change!=='number'?'change not known':w.change?'+'+w.change+'%':'under 1%')+' (now '+w.used+'%)'))}
+  const line=el('span','spend',parts.join(' · '));
+  line.title='Tokens as the worker reported them. Allowance change compares readings from before and after the turn, so it can include other use of the same account at the same time.';return line}
 function modelName(who,e){const used=who.models.find(x=>x.id===(e.model||''));const effort=e.effort&&used?(used.efforts.find(x=>x.id===e.effort)||{name:e.effort}).name:e.effort;
   return [(used&&(used.short||used.name))||e.model||'',effort||''].filter(Boolean).join(' · ')}
 function routed(e,who){const box=el('div','route');const line=el('div');
   line.append('GrevMind → ',el('b',null,who.name+(modelName(who,e)?' · '+modelName(who,e):'')));
   if(e.step)line.append(' · step '+e.step.index+' of '+e.step.total+': '+e.step.title);
   box.append(line);if(e.reason)box.append(el('span','why',e.reason));
+  if(e.picker)box.append(el('span','spend','Picking used '+(e.picker.name||'the picker')+': '+spendLine(e.picker.tokens).textContent));
   if(e.cleaned){const d=el('details');d.append(el('summary',null,'Tidied prompt'),el('div',null,e.cleaned));
     const o=el('details');o.append(el('summary',null,'What you typed'),el('div',null,e.original||''));box.append(d,o);return box}
   const d=el('details');d.append(el('summary',null,'What it was sent'),el('div',null,e.text));box.append(d);return box}
 function planCard(e){const card=el('div','plan');card.append(el('h4',null,'Plan by '+e.planner),el('div','sum',e.summary||''));
+  if(e.tokens||e.picker)card.append(el('span','spend',[e.picker?'Picking used '+e.picker.name+': '+spendLine(e.picker.tokens).textContent:'',e.tokens?'Planning used '+spendLine(e.tokens).textContent:''].filter(Boolean).join(' · ')));
   const list=el('ol');const items={};
   e.steps.forEach(s=>{const li=el('li');const who=member(s.agent);li.append(el('b',null,s.title));
     li.append(el('small',null,(modelName(who,{model:s.model,effort:s.effort})||s.name)+(s.files.length?' · '+s.files.slice(0,4).join(', ')+(s.files.length>4?'…':''):'')));

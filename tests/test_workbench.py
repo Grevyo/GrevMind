@@ -23,7 +23,7 @@ class ClaudeUsageTests(unittest.TestCase):
     def setUp(self):
         from unittest.mock import patch
         self.agent=agents.Claude()
-        for field,value in [('_usage',(0,None)),('_usage_until',0),('_usage_token',None)]:
+        for field,value in [('_usage',(0,None)),('_usage_until',0),('_usage_token',None),('_usage_ok',False)]:
             mock=patch.object(agents.Claude,field,value);mock.start();self.addCleanup(mock.stop)
         self.clock=patch.object(agents.time,'time',return_value=1000);self.now=self.clock.start();self.addCleanup(self.clock.stop)
         self.auth=patch.object(agents.Claude,'credentials',return_value={'accessToken':'fixture-token'});self.credentials=self.auth.start();self.addCleanup(self.auth.stop)
@@ -67,10 +67,43 @@ class ClaudeUsageTests(unittest.TestCase):
         self.fetch.side_effect=reply
         with ThreadPoolExecutor(max_workers=4) as pool:results=list(pool.map(lambda _:self.agent.usage(),range(4)))
         self.assertEqual(self.fetch.call_count,1);self.assertTrue(all(r==results[0] for r in results))
+    def test_a_finished_turn_gets_a_fresh_reading_unless_claude_is_pushing_back(self):
+        self.fetch.return_value={'five_hour':{'utilization':10}};self.agent.usage()
+        self.now.return_value=1030;self.fetch.return_value={'five_hour':{'utilization':12}}
+        self.assertEqual(self.agent.usage()['windows'][0]['used'],10)  # ordinary polls keep the 60s cache
+        self.assertEqual(self.agent.usage(since=1010)['windows'][0]['used'],12);self.assertEqual(self.fetch.call_count,2)
+        self.now.return_value=1100;self.fetch.side_effect=self.error(429)
+        self.agent.usage();self.now.return_value=1130;self.agent.usage(since=1120);self.assertEqual(self.fetch.call_count,3)  # backoff wins
     def test_stale_exhaustion_does_not_put_studio_workers_to_sleep(self):
         from unittest.mock import patch
         with patch.object(agents,'AGENTS',{'claude':self.agent}),patch.object(agents,'local_workers',return_value=[]),patch.object(server,'projects',return_value=[]),patch.object(self.agent,'usage',return_value={'stale':True,'windows':[{'used':100}]}):
             self.assertTrue(all(w['state']=='idle' for w in server.workers()))
+
+class UsageTests(unittest.TestCase):
+    """The usage panels and the per-turn usage line."""
+    def test_codex_drops_windows_that_reset_since_its_last_turn(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as home:
+            folder=pathlib.Path(home)/'.codex'/'sessions'/'2026'/'10'/'30';folder.mkdir(parents=True)
+            limits={'primary':{'used_percent':98,'window_minutes':300,'resets_at':1000},'secondary':{'used_percent':51,'window_minutes':10080,'resets_at':9000}}
+            (folder/'rollout.jsonl').write_text(json.dumps({'payload':{'type':'token_count','rate_limits':limits}})+'\n')
+            with patch.object(agents,'HOME',pathlib.Path(home)),patch.object(agents.time,'time',return_value=500):
+                self.assertEqual([w['used'] for w in agents.Codex().usage()['windows']],[98,51])
+            with patch.object(agents,'HOME',pathlib.Path(home)),patch.object(agents.time,'time',return_value=2000):
+                usage=agents.Codex().usage()
+        # The 5-hour window reset at 1000: its old 98% must not linger on the panel or keep Codex marked as full.
+        self.assertEqual(usage['windows'],[{'label':'week','used':51,'resets_at':9000}])
+        self.assertIn("Codex's 5-hour limit has reset",usage['reason'])
+    def test_allowance_change_only_from_matching_readings(self):
+        before={'windows':[{'label':'5h','used':40,'resets_at':5000},{'label':'week','used':20,'resets_at':'2099-01-01T00:00:00Z'}],'checked':90}
+        after={'windows':[{'label':'5h','used':43,'resets_at':5030},{'label':'week','used':20,'resets_at':'2099-01-01T00:00:00+00:00'}],'checked':200}
+        self.assertEqual(server.allowance_change(before,after,100),[{'label':'5h','used':43,'change':3},{'label':'week','used':20,'change':0}])
+        self.assertEqual(server.allowance_change(before,dict(after,checked=95),100),[])  # no reading since the turn began
+        self.assertEqual(server.allowance_change(before,dict(after,stale=True),100),[])
+        rolled={'windows':[{'label':'5h','used':2,'resets_at':23000}],'checked':200}
+        self.assertEqual(server.allowance_change(before,rolled,100),[{'label':'5h','used':2,'change':None}])  # the window reset mid-turn
+        self.assertEqual(server.allowance_change(None,after,100)[0]['change'],None)
+        self.assertEqual(server.allowance_change(dict(before,checked=150),after,100)[0]['change'],None)  # "before" taken mid-turn
 
 class ParserTests(unittest.TestCase):
     def test_codex_events_become_chat_tools_and_session(self):
@@ -92,11 +125,19 @@ class ParserTests(unittest.TestCase):
                                       {'type':'text','sessionID':'ses1','part':{'text':'All green.'}}])
         self.assertEqual([event['type'] for event in events],['session','tool','session','text'])
         self.assertEqual(events[1]['label'],'Ran pytest')
+    def test_claude_edits_show_what_changed(self):
+        edit=agents.Claude.tool('Edit',{'file_path':'/work/demo/a.py','old_string':'x = 1','new_string':'x = 2\ny = 3'})
+        self.assertEqual((edit['label'],edit['detail']),('Edited a.py','/work/demo/a.py\n- x = 1\n+ x = 2\n+ y = 3'))
+        write=agents.Claude.tool('Write',{'file_path':'/work/demo/b.py','content':'print(1)'})
+        self.assertEqual(write['detail'],'/work/demo/b.py\n+ print(1)')
+        many=agents.Claude.tool('MultiEdit',{'file_path':'/work/demo/c.py','edits':[{'old_string':'a','new_string':'b'},{'old_string':'c','new_string':'d'}]})
+        self.assertEqual(many['detail'],'/work/demo/c.py\n- a\n+ b\n- c\n+ d')
+        self.assertEqual(agents.Claude.tool('Edit',{'file_path':'/work/demo/a.py'})['detail'],'/work/demo/a.py')
     def test_codex_usage_from_session_log(self):
         with tempfile.TemporaryDirectory() as home:
             folder=pathlib.Path(home)/'.codex'/'sessions'/'2026'/'10'/'28';folder.mkdir(parents=True)
             (folder/'rollout.jsonl').write_text(json.dumps({'type':'event_msg','payload':{'type':'token_count','rate_limits':{
-                'primary':{'used_percent':23.0,'window_minutes':300,'resets_at':1700000000},'secondary':{'used_percent':61.5,'window_minutes':10080,'resets_at':1700500000}}}})+'\n')
+                'primary':{'used_percent':23.0,'window_minutes':300,'resets_at':4100000000},'secondary':{'used_percent':61.5,'window_minutes':10080,'resets_at':4100500000}}}})+'\n')
             old=agents.HOME;agents.HOME=pathlib.Path(home)
             try:usage=agents.Codex().usage()
             finally:agents.HOME=old
@@ -189,6 +230,13 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(self.agent.calls,[None,'thread-1'])
         second=(project.dir/'prompt.txt').read_text()
         self.assertNotIn('Make app.py',second)  # resumed: only the chat since its last turn
+    def test_turn_records_tokens_and_allowance_change(self):
+        readings=iter([{'windows':[{'label':'5h','used':40,'resets_at':5000}],'checked':1},{'windows':[{'label':'5h','used':42,'resets_at':5000}],'checked':time.time()+5}])
+        self.agent.usage=lambda since=0:next(readings)
+        project=server.Project.get(server.create({'name':'Spend'}));self.turn(project,'Make app.py')
+        done=project.events[-1]
+        self.assertEqual(done['allowance'],[{'label':'5h','used':42,'change':2}])
+        self.assertEqual(done['tokens'],{})  # the fake reports none; the page says so rather than inventing a figure
     def test_undo_reverts_a_checkpoint(self):
         project=server.Project.get(server.create({'name':'Undo me'}))
         self.turn(project,'Make app.py')
@@ -316,6 +364,7 @@ class CloudModeTests(GrevMindTests):
         planner.triage=gemma
         def pick(folder,env,request,brief,handoff,workers,worker,effort,**kwargs):
             asked.append((worker['id'],[w['id'] for w in workers]))
+            kwargs['spent']({'input_tokens':3000,'output_tokens':120})
             return {'decision':'single','worker':'fake:','effort':'','reason':'Opus is the favourite.','notes':'','task':'Create app.py with a main() that prints hello.'}
         planner.cloud_triage=pick
         project=server.Project.get(server.create({'name':'Cloudy'}))
@@ -323,6 +372,7 @@ class CloudModeTests(GrevMindTests):
         self.assertEqual(asked,[('fake:',['fake:'])])
         users=[event for event in project.events if event['type']=='user']
         self.assertTrue(users[0]['cloud']);self.assertEqual(users[1]['reason'],'Opus is the favourite. (picked by Fake)')
+        self.assertEqual(users[1]['picker'],{'name':'Fake','tokens':{'input_tokens':3000,'output_tokens':120}})  # picking spends allowance too
         self.assertEqual((users[1]['cleaned'],users[1]['original']),('Create app.py with a main() that prints hello.','mak app.py'))
         sent=(project.dir/'prompt.txt').read_text()
         self.assertLess(sent.index('Create app.py with a main()'),sent.index("The user's own words"));self.assertIn("The user's own words",sent);self.assertIn('mak app.py',sent)
