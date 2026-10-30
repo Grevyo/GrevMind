@@ -198,7 +198,7 @@ function add(role,content,done=true,used=null){
   const bubble=el('div','bubble');const who=el('div','who'),by=speaker(used);
   if(by){m.dataset.agent=by;who.append(el('b',null,SPEAKER[by]),el('span','tag',by==='claude'?'Checking ChatGPT':'GrevMind Cloud'))}
   else{who.append(el('b',null,'GrevMind'));if(used&&used!=='grevmind')who.append(el('span','tag',modelName(used).replace('GrevMind ','')))}
-  const body=el('div');render(body,content,done);bubble.append(who,body);m.append(avatar,bubble);wrap.append(m);scroll();return body}
+  const body=el('div');render(body,content,done);bubble.append(who,body);m.append(avatar,bubble);if(content.trim())m.dataset.answered='1';wrap.append(m);scroll();return body}
 function scroll(){const log=$('log');log.scrollTop=log.scrollHeight}
 
 const SUGGESTIONS=[['How big is the new Call of Duty?','Looks it up for you'],['Settle this: is pineapple on pizza elite?','Banter, obviously'],
@@ -242,7 +242,7 @@ async function open(id,used,again){
 // Claude only checks an answer when Grev presses this, never on its own.
 function checkOffer(){
   document.querySelectorAll('.check').forEach(b=>b.remove());
-  const last=$('msgs').lastElementChild;if(busy||!current||!last||last.dataset.agent!=='codex')return;
+  const last=$('msgs').lastElementChild;if(busy||!current||!last||last.dataset.agent!=='codex'||last.dataset.answered!=='1')return;
   const b=el('button','check','Have Claude check this');b.type='button';
   b.onclick=async()=>{b.remove();await follow('/api/chats/'+current+'/check',{method:'POST'},()=>add('assistant','',false,CLOUD+':claude'));list();checkOffer()};
   $('msgs').append(b);scroll()}
@@ -252,24 +252,27 @@ function setBusy(on){busy=on;$('go').innerHTML=on?STOP:SEND;$('go').classList.to
    closing or backgrounding the page only stops watching it, and reopening the chat picks it back up. */
 async function follow(path,options,bubble){
   const controller=new AbortController(),chat=current;reader=controller;setBusy(true);GM.thinking(true);
-  let body=null,raw='',finished=false,lost=false;
+  // Notes are kept apart from the text so the final render can't wipe an error.
+  let body=null,raw='',finished=false,lost=false;const notes=[],note=t=>{notes.push(t);body.append(el('div','note',t))};
   try{
     const r=await api(path,{...options,signal:controller.signal});
     if(r.status===204)return 'none';
     body=bubble();
-    if(!r.ok){body.textContent='';body.append(el('div','note',(await r.json().catch(()=>({}))).error||'Could not send'));GM.sound('error');return}
+    if(!r.ok){note((await r.json().catch(()=>({}))).error||'Could not send');GM.sound('error');return}
     const stream=r.body.getReader();const decoder=new TextDecoder();let buffer='';
     while(true){const {value,done}=await stream.read();if(done)break;buffer+=decoder.decode(value,{stream:true});
       let n;while((n=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,n);buffer=buffer.slice(n+1);if(!line.trim())continue;
         const ev=JSON.parse(line);
         if(ev.text){if(!raw){GM.thinking(false);GM.sound('first')}raw+=ev.text;const log=$('log');const near=log.scrollHeight-log.scrollTop-log.clientHeight<140;render(body,raw,false);if(near)scroll()}
-        if(ev.error){body.append(el('div','note',ev.error));GM.sound('error')}
-        if(ev.stopped)body.append(el('div','note','Stopped'));
+        if(ev.error){note(ev.error);GM.sound('error')}
+        if(ev.stopped)note('Stopped');
         if(ev.done)finished=true}}}
   catch(e){lost=true}
   finally{
     if(reader===controller){reader=null;setBusy(false);GM.thinking(false)}
-    if(body&&current===chat){render(body,raw,!lost);if(finished){GM.sound('done');list()}
+    if(body&&current===chat){render(body,raw,!lost);notes.forEach(t=>body.append(el('div','note',t)));
+      // Only a real, error-free answer counts, so Claude is never offered an empty one to check.
+      body.closest('.msg').dataset.answered=raw.trim()&&!notes.length?'1':'';if(finished){GM.sound('done');list()}
       else if(lost&&!controller.signal.aborted)body.append(el('div','note','Lost the connection; GrevMind is still answering. It will show here when you come back.'))}}}
 async function sendMessage(text){
   if(!current){current=(await (await api('/api/chats',{method:'POST'})).json()).id;history.replaceState(null,'','/chat#'+current)}

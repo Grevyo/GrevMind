@@ -336,6 +336,21 @@ class DashboardLayoutTests(unittest.TestCase):
                 self.page.locator('#modelBtn').click();self.page.locator('.opt[data-id="grevmind"]').click()
                 expect(self.page.locator('#cloudUsage')).to_be_hidden();self.assertIn('entirely on your Zima',self.page.locator('#foot').inner_text())
         self.assertEqual(self.errors,[])
+    def test_chat_cloud_error_is_shown_and_not_offered_to_claude(self):
+        chat_id='d'*32;limit="ChatGPT did not give an answer: You’ve hit your usage limit. Try again at 1:03 AM."
+        def chats(route):
+            path=urlsplit(route.request.url).path
+            if path=='/api/models':return route.fulfill(body=json.dumps([{'id':'grevmind','name':'GrevMind Auto','description':''},{'id':'grevmind-cloud','name':'GrevMind Cloud','description':''}]),content_type='application/json')
+            if path=='/api/chats' and route.request.method=='POST':return route.fulfill(body=json.dumps({'id':chat_id}),content_type='application/json')
+            if path.endswith('/send'):return route.fulfill(body=json.dumps({'error':limit})+'\n{"done":true}\n',content_type='application/x-ndjson')
+            route.fulfill(body='[]',content_type='application/json')
+        self.page.route('**/api/models',chats);self.page.route('**/api/chats**',chats)
+        self.open('/chat');self.page.locator('#modelBtn').click();self.page.locator('.opt[data-id="grevmind-cloud"]').click()
+        self.page.locator('#box').fill('Best pizza?');self.page.locator('#box').press('Enter')
+        reply=self.page.locator('.msg[data-agent="codex"]');expect(reply.locator('.note')).to_have_text(limit)
+        self.page.wait_for_timeout(200)
+        self.assertEqual(self.page.get_by_role('button',name='Have Claude check this').count(),0)
+        self.assertEqual(self.errors,[])
     def test_corrupt_storage_and_escape_cancel(self):
         self.open('/chat');self.page.evaluate("localStorage.setItem('gm-ui-layout-v1-/chat-desktop','{bad')")
         self.page.reload();self.arrange('Main panels');self.page.keyboard.press('Escape')

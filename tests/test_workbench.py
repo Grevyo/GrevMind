@@ -475,7 +475,9 @@ class CloudChatTests(unittest.TestCase):
             body=json.dumps({'agent':'codex','turns':[{'role':'user','content':'hi'}]}).encode()
             with socket.create_connection(('127.0.0.1',httpd.server_port)) as sock:
                 sock.sendall(b'POST /chat HTTP/1.1\r\nHost: x\r\nX-Workbench-Token: '+b'k'*40+b'\r\nContent-Length: '+str(len(body)).encode()+b'\r\n\r\n'+body)
-                self.assertIn(b'ChatGPT \\u00b7 Sol 6.1',sock.recv(4096))
+                got=b'';sock.settimeout(5)
+                while b'Sol 6.1' not in got and (chunk:=sock.recv(4096)):got+=chunk  # headers and the first line may arrive apart
+                self.assertIn(b'ChatGPT \\u00b7 Sol 6.1',got)
                 for _ in range(100):
                     if pid.exists() and pid.read_text():break
                     time.sleep(0.05)
