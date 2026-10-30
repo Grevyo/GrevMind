@@ -1,13 +1,8 @@
 """Private GrevMind chat for the dashboard: conversations in SQLite, replies streamed from the core's web endpoint."""
-import json,os,pathlib,re,sqlite3,threading,time,urllib.error,urllib.request,uuid
+import json,os,pathlib,sqlite3,threading,time,urllib.request,uuid
 
 DATA=pathlib.Path(os.environ.get('CHAT_DIR','/data'))
 CORE=os.environ.get('CORE_URL','http://core:8000')
-# GrevMind Cloud runs on the workbench, which holds the ChatGPT (Codex) and Claude sign-ins; the core and Discord never see it.
-WORKBENCH=os.environ.get('WORKBENCH_URL','http://workbench:8095')
-WORKBENCH_TOKEN=pathlib.Path(os.environ.get('WORKBENCH_TOKEN_FILE','/run/workbench.token'))
-CLOUD='grevmind-cloud'
-CLOUD_SEND=200000  # characters of recent chat sent to the workbench; it trims further for the prompt
 LOCK=threading.Lock()
 
 def config():
@@ -39,8 +34,7 @@ def models():
     """Whatever the core currently offers the web surface (Coder only appears once it is running)."""
     with urllib.request.urlopen(urllib.request.Request(CORE+'/v1/models',headers=headers()),timeout=5) as response:
         names={'grevmind':'GrevMind Auto','grevmind-deep':'GrevMind Deep','grevmind-coder':'GrevMind Coder'}
-        found=[{'id':model['id'],'name':model.get('name') or names.get(model['id'],model['id']),'description':model.get('description','')} for model in json.load(response)['data']]
-    return found+[{'id':CLOUD,'name':'GrevMind Cloud','description':'ChatGPT answers first; Claude checks it when you ask'}]
+        return [{'id':model['id'],'name':model.get('name') or names.get(model['id'],model['id']),'description':model.get('description','')} for model in json.load(response)['data']]
 
 def valid(chat):return isinstance(chat,str) and len(chat)==32 and all(c in '0123456789abcdef' for c in chat)
 
@@ -112,8 +106,7 @@ def add(chat,role,content,complete=True,model=None):
     now=time.time()
     with LOCK,db() as connection:
         connection.execute('INSERT INTO messages(chat,role,content,at,complete,model) VALUES (?,?,?,?,?,?)',(chat,role,content,now,int(complete),model))
-        # The chat remembers the mode it was sent in, not which cloud model answered.
-        if model and role=='user':connection.execute('UPDATE chats SET model=? WHERE id=?',(model,chat))
+        if model:connection.execute('UPDATE chats SET model=? WHERE id=?',(model,chat))
         if role=='user' and connection.execute("SELECT title FROM chats WHERE id=?",(chat,)).fetchone()[0]=='New chat':
             connection.execute('UPDATE chats SET title=? WHERE id=?',(' '.join(content.split())[:60] or 'New chat',chat))
         connection.execute('UPDATE chats SET updated=? WHERE id=?',(now,chat))
@@ -162,70 +155,9 @@ def start(chat,content,model='grevmind'):
     except Exception:
         with LIVE_LOCK:LIVE.pop(chat,None)
         raise
-    if model==CLOUD:
-        threading.Thread(target=cloud,args=(chat,cloud_turns(history)+[{'role':'user','content':content}],'codex',reply),daemon=True).start()
-        return reply
     turns=[{'role':m['role'],'content':m['content']} for m in history if m['content']]+[{'role':'user','content':content}]
     threading.Thread(target=answer,args=(chat,turns,model,reply),daemon=True).start()
     return reply
-
-FOOTER=re.compile(r'\n*---\n\*Model: [^\n]*\*\s*$')
-def footer(name):return '\n\n---\n*Model: '+re.sub(r'[\r\n*<>]',' ',name)[:120]+' · GrevMind Cloud*'
-
-def speaker(message):
-    model=message.get('model') or ''
-    return model.split(':',1)[1] if model.startswith(CLOUD+':') else 'grevmind'
-
-def cloud_turns(history):
-    turns=[{'role':m['role'],'content':FOOTER.sub('',m['content']) if m['role']=='assistant' else m['content'],**({'by':speaker(m)} if m['role']=='assistant' else {})} for m in history if m['content']]
-    kept=[];size=0
-    for turn in reversed(turns):
-        size+=len(turn['content'])
-        if size>CLOUD_SEND and kept:break
-        kept.append(turn)
-    return kept[::-1]
-
-def check(chat):
-    """Have Claude check ChatGPT's latest answer. Only ever started by Grev pressing the button."""
-    history=messages(chat)
-    if not history or history[-1]['role']!='assistant' or speaker(history[-1])!='codex':raise ValueError('There is no ChatGPT answer to check')
-    with LIVE_LOCK:
-        if chat in LIVE:raise ValueError('GrevMind is still answering this chat')
-        reply=LIVE[chat]=Reply()
-    threading.Thread(target=cloud,args=(chat,cloud_turns(history),'claude',reply),daemon=True).start()
-    return reply
-
-def cloud(chat,turns,agent,reply):
-    """Stream ChatGPT's answer or Claude's check from the workbench into the Reply, then store whatever arrived."""
-    parts=[];complete=False;name=None
-    try:
-        try:token=WORKBENCH_TOKEN.read_text().strip()
-        except OSError:raise RuntimeError('The workbench is not set up yet') from None
-        request=urllib.request.Request(WORKBENCH+'/chat',json.dumps({'agent':agent,'turns':turns}).encode(),{'X-Workbench-Token':token,'Content-Type':'application/json'})
-        try:response=urllib.request.urlopen(request,timeout=660)
-        except urllib.error.HTTPError as error:raise RuntimeError(json.loads(error.read() or b'{}').get('error') or 'The workbench said no') from None
-        except urllib.error.URLError:raise RuntimeError('The workbench is not running') from None
-        with response:
-            complete=True
-            for line in response:
-                if reply.stopped:complete=False;break
-                if not line.strip():continue
-                event=json.loads(line)
-                name=event.get('model') or name
-                if event.get('text'):parts.append(event['text']);reply.push({'text':event['text']})
-                if event.get('error'):complete=False;reply.push({'error':event['error']})
-        if complete and not parts:complete=False;reply.push({'error':'GrevMind Cloud did not answer'})
-        # The same footer as the core's web replies, so the page shows which model answered.
-        if complete and name:parts.append(footer(name));reply.push({'text':parts[-1]})
-    except RuntimeError as error:reply.push({'error':str(error)[:300]})
-    except Exception as error:complete=False;reply.push({'error':'GrevMind Cloud did not answer: '+type(error).__name__})
-    finally:
-        try:
-            if parts:add(chat,'assistant',''.join(parts),complete,CLOUD+':'+agent)
-        finally:
-            if reply.stopped:reply.push({'stopped':True})
-            with LIVE_LOCK:LIVE.pop(chat,None)
-            reply.finish()
 
 def answer(chat,turns,model,reply):
     """Stream the core's reply into the Reply, then store whatever arrived."""

@@ -344,11 +344,10 @@ class Handler(BaseHTTPRequestHandler):
             else:return self.send(404,b'{"error":"Not found"}')
         except ValueError as error:return self.send(404,json.dumps({'error':str(error)}).encode())
         self.send(200,b'{"ok":true}')
-    def stream_reply(self,identifier,data=None,check=False):
-        """New-line JSON events of a reply. data starts one, check starts Claude's check; otherwise follow the one already running (204 if none)."""
+    def stream_reply(self,identifier,data=None):
+        """New-line JSON events of a reply. data starts one; without it, follow the one already running (204 if none)."""
         try:
-            if check:reply=chat.check(identifier)
-            elif data is None:
+            if data is None:
                 reply=chat.live(identifier)
                 if not reply:return self.send(204,b'')
             else:reply=chat.start(identifier,data.get('content') if isinstance(data,dict) else None,data.get('model','grevmind') if isinstance(data,dict) else None)
@@ -376,7 +375,6 @@ class Handler(BaseHTTPRequestHandler):
             try:data=self.body(65536)
             except (ValueError,TypeError) as error:return self.send(400,json.dumps({'error':str(error)}).encode())
             return self.stream_reply(self.path[11:-5],data)
-        if self.path.startswith('/api/chats/') and self.path.endswith('/check'):return self.stream_reply(self.path[11:-6],check=True)
         if self.path.startswith('/api/chats/') and self.path.endswith('/stop'):return self.send(200,json.dumps({'stopped':chat.stop(self.path[11:-5])}).encode())
         if self.path=='/api/folders' or self.path.startswith('/api/folders/') or (self.path.startswith('/api/chats/') and self.path.endswith('/update')):
             try:

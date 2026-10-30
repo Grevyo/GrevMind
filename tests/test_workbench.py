@@ -1,6 +1,6 @@
 import json,os,pathlib,sys,tempfile,textwrap,time,unittest
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/'workbench'))
-import agents,cloudchat,planner,server
+import agents,planner,server
 
 # Lines captured from the real CLIs (Codex 0.162.1, Claude Code 2.1.296) on the Zima.
 CODEX_LINES=[{'type':'thread.started','thread_id':'01a184a9'},{'type':'turn.started'},
@@ -410,95 +410,5 @@ class CloudModeTests(GrevMindTests):
         self.assertEqual(planner.cloud_fallback('x',[astra,opus,sol])[0]['id'],'codex:gpt-6.1-sol')
         planner.CLOUD=self.cloud_saved[0]
         self.assertEqual([w['id'] for w in planner.cloud([astra,opus,sol,sonnet])],['codex:gpt-6-astra','claude:opus','codex:gpt-6.1-sol'])
-
-CLOUD_FAKE=textwrap.dedent('''
-    import json,os,sys
-    prompt=sys.stdin.read()
-    if 'LIMIT' in prompt:print(json.dumps({'type':'turn.failed','error':{'message':'You\u2019ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 1:03 AM.'}}),flush=True);sys.exit(1)
-    if 'FAIL' in prompt:print(json.dumps({'type':'turn.failed','error':{'message':'boom'}}),flush=True);sys.exit(1)
-    said={'folder':os.getcwd(),'files':os.listdir('.'),'prompt':prompt,'args':sys.argv[1:]}
-    print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps(said)}}),flush=True)
-''')
-
-class CloudChatTests(unittest.TestCase):
-    """GrevMind Cloud in Chat: ChatGPT answers, Claude checks only when asked, both in a throwaway empty folder."""
-    def setUp(self):
-        self.temp=tempfile.TemporaryDirectory();root=pathlib.Path(self.temp.name)
-        script=root/'cloud.py';script.write_text(CLOUD_FAKE);(root/'SOUL.md').write_text('You are GrevMind, cheeky and kind.')
-        self.saved=planner.available,planner.plan_command,cloudchat.SOUL
-        cloudchat.SOUL=root/'SOUL.md'
-        self.workers=[{'id':'codex:gpt-6.1-sol','agent':'codex','model':'gpt-6.1-sol','name':'Sol 6.1','efforts':['low','high']},
-                      {'id':'claude:opus','agent':'claude','model':'opus','name':'Opus 5.5','efforts':['low']}]
-        planner.available=lambda:list(self.workers)
-        # Both answer in Codex's JSON so one fake serves both; Claude's parser is covered by ParserTests.
-        planner.plan_command=lambda worker,effort:[sys.executable,str(script),worker['model'],effort]
-        self.claude=agents.AGENTS['claude'];agents.AGENTS['claude']=agents.AGENTS['codex']
-    def tearDown(self):
-        planner.available,planner.plan_command,cloudchat.SOUL=self.saved;agents.AGENTS['claude']=self.claude;self.temp.cleanup()
-    def run_chat(self,agent,turns):
-        events=list(cloudchat.reply(agent,turns,dict(os.environ)))
-        said=json.loads(''.join(event.get('text','') for event in events) or 'null')
-        return events,said
-    def test_chatgpt_answers_as_grevmind_in_an_empty_folder(self):
-        events,said=self.run_chat('codex',[{'role':'user','content':'Best pizza?'}])
-        self.assertEqual(events[0],{'model':'ChatGPT · Sol 6.1'});self.assertNotIn('error',events[-1])
-        self.assertEqual(said['files'],[]);self.assertFalse(pathlib.Path(said['folder']).exists())  # nothing to read, and gone afterwards
-        self.assertEqual(said['args'],['gpt-6.1-sol','low'])
-        self.assertIn('cheeky and kind',said['prompt']);self.assertIn('Grev: Best pizza?',said['prompt']);self.assertIn('answering through ChatGPT',said['prompt'])
-    def test_claude_checks_only_chatgpts_latest_answer(self):
-        turns=[{'role':'user','content':'Best pizza?'},{'role':'assistant','by':'codex','content':'Pineapple, obviously.'}]
-        events,said=self.run_chat('claude',turns)
-        self.assertEqual(events[0],{'model':'Claude · Opus 5.5'});self.assertEqual(said['args'],['opus',''])
-        self.assertIn('ChatGPT (as GrevMind): Pineapple, obviously.',said['prompt']);self.assertIn('Have Claude check this',said['prompt'])
-        for bad in ([{'role':'user','content':'hi'}],turns+[{'role':'assistant','by':'claude','content':'Checked.'}],[]):
-            with self.assertRaises(ValueError):list(cloudchat.reply('claude',bad,{}))
-        with self.assertRaises(ValueError):list(cloudchat.reply('codex',turns,{}))  # ChatGPT only answers Grev
-        with self.assertRaises(ValueError):list(cloudchat.reply('local',turns,{}))
-    def test_unavailable_or_failed_models_say_so(self):
-        self.workers=[w for w in self.workers if w['agent']!='codex']
-        with self.assertRaisesRegex(RuntimeError,'ChatGPT is not available'):list(cloudchat.reply('codex',[{'role':'user','content':'hi'}],{}))
-        self.workers=[{'id':'codex:gpt-6-astra','agent':'codex','model':'gpt-6-astra','name':'Astra 6','efforts':[]}]
-        events=list(cloudchat.reply('codex',[{'role':'user','content':'FAIL'}],dict(os.environ)))
-        self.assertEqual(events[0],{'model':'ChatGPT · Astra 6'})  # Sol missing: the next Codex model, without an effort it lacks
-        self.assertEqual(events[-1],{'error':'ChatGPT did not give an answer: boom'})
-        # Grev's first real Cloud message: Codex's limit, which ChatGPT chat shares. Said plainly, with no upgrade pitch.
-        events=list(cloudchat.reply('codex',[{'role':'user','content':'LIMIT'}],dict(os.environ)))
-        self.assertEqual(events[-1],{'error':"ChatGPT's allowance is used up. GrevMind can only reach ChatGPT through your Codex sign-in, so chat shares Codex's limit. It lifts at 1:03 AM."})
-    def test_long_chats_keep_the_latest_turns(self):
-        turns=[{'role':'user','content':'old '*9000},{'role':'assistant','by':'codex','content':'reply'},{'role':'user','content':'newest'}]
-        text=cloudchat.prompt('codex',turns)
-        self.assertIn('(older messages left out)',text);self.assertIn('Grev: newest',text);self.assertNotIn('old old',text)
-    def test_hanging_up_stops_the_model(self):
-        import socket,threading,http.server
-        pid=pathlib.Path(self.temp.name)/'pid'
-        slow=pathlib.Path(self.temp.name)/'slow.py';slow.write_text('import os,sys,time\nsys.stdin.read()\nopen(sys.argv[1],"w").write(str(os.getpid()))\ntime.sleep(60)\n')
-        planner.plan_command=lambda worker,effort:[sys.executable,str(slow),str(pid)]
-        old=server.TOKEN,cloudchat.KEEPALIVE;server.TOKEN='k'*40;cloudchat.KEEPALIVE=0.1
-        httpd=http.server.ThreadingHTTPServer(('127.0.0.1',0),server.Handler);threading.Thread(target=httpd.serve_forever,daemon=True).start()
-        try:
-            body=json.dumps({'agent':'codex','turns':[{'role':'user','content':'hi'}]}).encode()
-            with socket.create_connection(('127.0.0.1',httpd.server_port)) as sock:
-                sock.sendall(b'POST /chat HTTP/1.1\r\nHost: x\r\nX-Workbench-Token: '+b'k'*40+b'\r\nContent-Length: '+str(len(body)).encode()+b'\r\n\r\n'+body)
-                got=b'';sock.settimeout(5)
-                while b'Sol 6.1' not in got and (chunk:=sock.recv(4096)):got+=chunk  # headers and the first line may arrive apart
-                self.assertIn(b'ChatGPT \\u00b7 Sol 6.1',got)
-                for _ in range(100):
-                    if pid.exists() and pid.read_text():break
-                    time.sleep(0.05)
-            for _ in range(100):  # Stop in the dashboard closes this connection; the model goes soon after
-                try:os.kill(int(pid.read_text()),0)
-                except ProcessLookupError:break
-                time.sleep(0.05)
-            else:self.fail('the model kept running after the dashboard hung up')
-            bad=urllib_post(httpd.server_port,{'agent':'claude','turns':[{'role':'user','content':'hi'}]})
-            self.assertEqual(bad[0],400);self.assertIn('no ChatGPT answer',bad[1]['error'])
-        finally:httpd.shutdown();httpd.server_close();server.TOKEN,cloudchat.KEEPALIVE=old
-
-def urllib_post(port,data):
-    import urllib.error,urllib.request
-    request=urllib.request.Request('http://127.0.0.1:%d/chat'%port,json.dumps(data).encode(),{'X-Workbench-Token':'k'*40})
-    try:
-        with urllib.request.urlopen(request,timeout=10) as response:return response.status,json.load(response)
-    except urllib.error.HTTPError as error:return error.code,json.load(error)
 
 if __name__=='__main__':unittest.main()
