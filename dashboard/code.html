@@ -287,6 +287,12 @@ main{flex:1;display:flex;flex-direction:column;min-width:0}
 #attach{background:none;border:1px solid var(--line);color:var(--muted);cursor:pointer;width:34px;height:34px;display:grid;place-items:center;padding:0}
 #attach:hover{color:var(--ink);background:#ffffff0c}#attach svg{width:17px;height:17px}
 .composer.drop{border-color:#5b7cff;box-shadow:0 0 0 4px #4f7cff22}
+/* Messages waiting for the busy worker to finish. */
+.queue{max-width:820px;margin:0 auto 6px;border:1px solid var(--line2);border-left:3px solid #5b8cff;background:var(--panel-solid);font-size:12px}.queue[hidden]{display:none}
+.qhead{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:5px 10px;color:var(--muted)}.qhead button{margin-left:auto;padding:3px 9px;font-size:12px}.qhead button+button{margin-left:0}
+.qitem{display:flex;align-items:center;gap:8px;padding:4px 10px;border-top:1px solid var(--line)}.qitem b{flex:none;color:var(--ink);font-weight:600}
+.qitem span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.qitem button{background:none;border:0;color:var(--muted);cursor:pointer;font-size:15px;padding:0 4px}.qitem button:hover{color:var(--ink)}
 .av{width:30px;height:30px;flex:none;border-radius:10px;display:grid;place-items:center;font-weight:700;font-size:14px;color:#fff;margin-top:2px}
 .av.codex{background:linear-gradient(135deg,#10b981,#047857)}.av.claude{background:linear-gradient(135deg,#f0946c,#c2410c)}.av.local{background:linear-gradient(135deg,#a56bff,#5b5cff)}.av.grevmind{background:var(--grad)}.av.grevmind-cloud{background:linear-gradient(135deg,#38bdf8,#5b5cff)}
 .body{flex:1;min-width:0;overflow-wrap:anywhere}
@@ -399,6 +405,7 @@ dialog label{font-size:13px;color:var(--muted);display:grid;gap:4px}
   <div id="shipNotice" hidden><span id="shipNoticeText"></span><button class="ghost" id="shipDetails" type="button">Shipping details</button></div>
   <div id="log"><div class="wrap" id="msgs"></div></div>
   <form id="form" hidden>
+    <div class="queue" id="queue" hidden aria-live="polite"></div>
     <div class="composer">
       <textarea id="box" rows="1" spellcheck="true" autocorrect="on" autocapitalize="sentences" placeholder="Tell the team what to build"></textarea>
       <div class="files" id="files" hidden></div>
@@ -444,6 +451,7 @@ dialog label{font-size:13px;color:var(--muted);display:grid;gap:4px}
 const $=id=>document.getElementById(id);
 const SEND='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
 const STOP='<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+const QUEUE='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h11M4 12h11M4 18h7M18 15v6M15 18h6"/></svg>';
 const COLORS={codex:'var(--codex)',claude:'var(--claude)',local:'var(--local)',grevmind:'var(--grevmind)','grevmind-cloud':'var(--cloud)'};
 const plans={};let stepNow=null;
 let pending=[],team=[],current=null,last=0,running=null,poll=0,agent=get('agent')||'grevmind',lastBlock=null;
@@ -497,14 +505,14 @@ async function open(slug){
   const p=await r.json();$('title').textContent=p.name;$('top').hidden=false;$('form').hidden=false;$('notes').hidden=false;
   $('brief').value=p.brief;$('handoff').textContent=p.handoff;$('briefStatus').textContent='';
   $('msgs').textContent='';p.events.forEach(show);last=p.events.length?p.events[p.events.length-1].n:0;
-  setRunning(p.running);projects();scroll(true);shipShow();listen(poll)}
+  setRunning(p.running);drawQueue(p.queue);projects();scroll(true);shipShow();listen(poll)}
 async function listen(id){
   while(id===poll&&current){
     try{const r=await api('/projects/'+current+'/events?after='+last+'&wait=25&busy='+(running?1:0));if(id!==poll)return;
       if(!r.ok){await new Promise(s=>setTimeout(s,4000));continue}
       const data=await r.json();const near=nearBottom();
       data.events.forEach(show);if(data.events.length)last=data.events[data.events.length-1].n;
-      $('handoff').textContent=data.handoff;const was=!!running;setRunning(data.running);if(was&&!running){GM.sound('done');loadTeam()}
+      $('handoff').textContent=data.handoff;drawQueue(data.queue);const was=!!running;setRunning(data.running);if(was&&!running){GM.sound('done');loadTeam()}
       if(data.events.length||was!==!!running)projects();if(near)scroll()}
     catch(e){await new Promise(s=>setTimeout(s,4000))}}}
 function nearBottom(){const log=$('log');return log.scrollHeight-log.scrollTop-log.clientHeight<160}
@@ -602,7 +610,7 @@ function planCard(e){const card=el('div','plan');card.append(el('h4',null,'Plan 
 function setRunning(r){running=r;const old=$('working');if(old)old.remove();
   if(r){const w=el('div','working');w.id='working';const t=el('span','typing');t.append(el('i'),el('i'),el('i'));
     w.append(avatar(r.agent),t,el('span',null,member(r.agent).name+' · '+r.activity+' · '+ago(Date.now()/1000-r.started)));$('msgs').append(w)}
-  $('go').innerHTML=r?STOP:SEND;$('go').classList.toggle('stop',!!r);$('go').setAttribute('aria-label',r?'Stop':'Send');ready()}
+  ready()}
 async function diff(e){$('diffTitle').textContent='Checkpoint '+e.head.slice(0,7)+' by '+member(e.agent).name;const pre=$('diff');pre.textContent='Loading…';$('diffBox').showModal();
   const r=await api('/projects/'+current+'/diff?base='+e.base+'&head='+e.head);const text=await r.text();pre.textContent='';
   text.split('\n').forEach(line=>{const cls=line.startsWith('+++')||line.startsWith('---')||line.startsWith('diff ')?'f':line.startsWith('+')?'a':line.startsWith('-')?'d':line.startsWith('@@')?'h':null;
@@ -619,7 +627,20 @@ function efforts(){const a=member(agent);const m=a.models.find(x=>x.id===$('mode
   const saved=get(agent+'-effort');if(saved&&m.efforts.some(e=>e.id===saved))box.value=saved;box.hidden=!m.efforts.length;ready()}
 $('model').onchange=()=>{set(agent+'-model',$('model').value);efforts()};
 $('effort').onchange=()=>set(agent+'-effort',$('effort').value);
-function ready(){$('go').disabled=!running&&(!$('box').value.trim()||!member(agent).ready||pending.some(f=>!f.path))}
+// While a worker is busy, typing turns Send into "Queue": the message waits on the workbench and goes as the next turn.
+function ready(){const text=!!$('box').value.trim(),queueing=!!running&&text,go=$('go'),mode=queueing?'queue':running?'stop':'send';
+  if(go.dataset.mode!==mode){go.dataset.mode=mode;go.innerHTML={queue:QUEUE,stop:STOP,send:SEND}[mode];go.setAttribute('aria-label',{queue:'Queue message for when it finishes',stop:'Stop',send:'Send'}[mode]);go.title=go.getAttribute('aria-label')}
+  go.classList.toggle('stop',mode==='stop');
+  go.disabled=mode!=='stop'&&(!text||!member(agent).ready||pending.some(f=>!f.path))}
+function drawQueue(q){const box=$('queue');box.textContent='';const items=(q&&q.items)||[];box.hidden=!items.length;if(!items.length)return;
+  const head=el('div','qhead',items.length===1?'1 message waiting':items.length+' messages waiting');
+  if(q.paused){head.textContent+=' · paused, because the last turn stopped, failed or has a plan to approve';
+    const go=el('button','ghost','Send next');go.type='button';go.onclick=()=>queueDo({action:'resume'});
+    const clear=el('button','ghost','Clear');clear.type='button';clear.onclick=()=>queueDo({action:'clear'});head.append(go,clear)}
+  box.append(head);
+  items.forEach(item=>{const row=el('div','qitem');row.append(el('b',null,member(item.agent).name),el('span',null,item.text+(item.files?' · '+item.files+(item.files===1?' file':' files'):'')));
+    const x=el('button',null,'×');x.type='button';x.setAttribute('aria-label','Remove queued message');x.onclick=()=>queueDo({action:'remove',id:item.id});row.append(x);box.append(row)})}
+async function queueDo(data){try{drawQueue(await post('/projects/'+current+'/queue',data))}catch(error){alert(error.message)}}
 
 // Attachments: each file uploads as soon as it is added, so sending only names them.
 function fileName(path){return path.split('/').pop().replace(/^\d{8}-\d{6}-[0-9a-f]{6}-/,'')}
@@ -657,10 +678,12 @@ composer.addEventListener('dragleave',()=>composer.classList.remove('drop'));
 composer.addEventListener('drop',e=>{composer.classList.remove('drop');if(e.dataTransfer.files.length){e.preventDefault();addFiles([...e.dataTransfer.files])}});
 function grow(){const b=$('box');b.style.height='auto';b.style.height=Math.min(b.scrollHeight,window.innerHeight*0.4)+'px';ready()}
 $('form').onsubmit=async e=>{e.preventDefault();if(!current)return;
-  if(running){try{await post('/projects/'+current+'/stop')}catch(error){alert(error.message)}return}
-  const text=$('box').value.trim();if(!text)return;$('go').disabled=true;
-  const files=pending.filter(f=>f.path).map(f=>f.path);
-  try{await post('/projects/'+current+'/run',{agent,model:$('model').value,effort:$('effort').value,message:text,files});GM.sound('send');$('box').value='';pending=[];drawFiles();grow()}
+  const text=$('box').value.trim();
+  if(running&&!text){try{await post('/projects/'+current+'/stop')}catch(error){alert(error.message)}return}
+  if(!text)return;$('go').disabled=true;
+  const files=pending.filter(f=>f.path).map(f=>f.path),request={agent,model:$('model').value,effort:$('effort').value,message:text,files};
+  try{if(running)drawQueue(await post('/projects/'+current+'/queue',{...request,action:'add'}));else await post('/projects/'+current+'/run',request);
+    GM.sound('send');$('box').value='';pending=[];drawFiles();grow()}
   catch(error){alert(error.message);ready()}};
 $('box').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('form').requestSubmit()}};
 $('box').oninput=grow;

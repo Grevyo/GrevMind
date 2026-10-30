@@ -523,4 +523,59 @@ class UploadHttpTests(WorkbenchTests):
             self.assertEqual(call('POST','/projects/web-shots/upload?name=x',b'')[0],400)
         finally:httpd.shutdown();httpd.server_close();server.TOKEN=old
 
+class QueueTests(WorkbenchTests):
+    """Messages sent while a worker is busy wait on the workbench and go as the next turn."""
+    def setUp(self):
+        super().setUp()
+        slow=pathlib.Path(self.temp.name)/'slow.py';slow.write_text('import time\ntime.sleep(0.8)\n'+FAKE);self.agent.script=slow
+    def until(self,check,seconds=20):
+        end=time.time()+seconds
+        while time.time()<end:
+            if check():return
+            time.sleep(0.05)
+        self.fail('timed out')
+    def asked(self,project):return [e['text'] for e in project.events if e['type']=='user']
+    def test_queued_messages_follow_on_in_order(self):
+        project=server.Project.get(server.create({'name':'Queue'}))
+        server.begin(project,server.job(project,{'agent':'fake','model':'','message':'one'}))
+        view=server.queue_action(project,{'action':'add','agent':'fake','model':'','message':'two'})
+        server.queue_action(project,{'action':'add','agent':'fake','model':'','message':'three'})
+        self.assertEqual([i['text'] for i in view['items']],['two']);self.assertFalse(view['paused'])
+        self.assertEqual(self.asked(project),['one'])  # nothing jumps in while the worker is busy
+        self.until(lambda:self.asked(project)==['one','two','three'] and project.slug not in server.RUNS)
+        self.assertEqual(project.queue_view()['items'],[]);self.assertEqual(len([e for e in project.events if e['type']=='done']),3)
+    def test_stopping_pauses_the_queue_until_resumed(self):
+        project=server.Project.get(server.create({'name':'Paused'}))
+        server.begin(project,server.job(project,{'agent':'fake','model':'','message':'one'}))
+        server.queue_action(project,{'action':'add','agent':'fake','model':'','message':'two'})
+        server.RUNS[project.slug].stop()
+        self.until(lambda:project.slug not in server.RUNS and project.queue_view()['paused'])
+        time.sleep(0.3);self.assertEqual(self.asked(project),['one'])  # Grev stopped it: nothing else goes on its own
+        server.queue_action(project,{'action':'resume'})
+        self.until(lambda:self.asked(project)==['one','two'] and project.slug not in server.RUNS)
+        self.assertFalse(project.queue_view()['paused'])
+    def test_queue_checks_requests_and_can_be_edited(self):
+        project=server.Project.get(server.create({'name':'Edits'}))
+        server.begin(project,server.job(project,{'agent':'fake','model':'','message':'one'}))
+        for bad in ({'agent':'fake','model':'','message':' '},{'agent':'nope','message':'x'},{'agent':'fake','model':'','message':'x','files':['app.py']}):
+            with self.assertRaises(ValueError):server.queue_action(project,dict(bad,action='add'))
+        with self.assertRaises(ValueError):server.queue_action(project,{'action':'shuffle'})
+        first=server.queue_action(project,{'action':'add','agent':'fake','model':'','message':'two'})['items'][0]['id']
+        server.queue_action(project,{'action':'add','agent':'fake','model':'','message':'three'})
+        self.assertEqual([i['text'] for i in server.queue_action(project,{'action':'remove','id':first})['items']],['three'])
+        self.assertEqual(server.queue_action(project,{'action':'clear'})['items'],[])
+        for n in range(server.MAX_QUEUE):server.queue_action(project,{'action':'add','agent':'fake','model':'','message':str(n)})
+        with self.assertRaises(ValueError):server.queue_action(project,{'action':'add','agent':'fake','model':'','message':'too many'})
+        server.queue_action(project,{'action':'clear'});self.until(lambda:project.slug not in server.RUNS)
+    def test_a_waiting_page_hears_about_queue_changes(self):
+        project=server.Project.get(server.create({'name':'Watch'}))
+        server.begin(project,server.job(project,{'agent':'fake','model':'','message':'one'}))
+        self.until(lambda:(server.running(project.slug) or {}).get('activity')=='Thinking')  # quiet from here until it ends
+        handler=server.Handler.__new__(server.Handler);last=project.events[-1]['n']
+        import threading
+        threading.Timer(0.2,lambda:server.queue_action(project,{'action':'add','agent':'fake','model':'','message':'two'})).start()
+        started=time.time();seen=handler.wait(project,last+50,5,'1')
+        self.assertLess(time.time()-started,4);self.assertEqual([i['text'] for i in seen['queue']['items']],['two'])
+        self.until(lambda:self.asked(project)==['one','two'] and project.slug not in server.RUNS)
+
 if __name__=='__main__':unittest.main()

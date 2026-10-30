@@ -80,6 +80,16 @@ class Project:
             with self.log.open('a') as handle:handle.write(json.dumps(event)+'\n')
             CHANGED.notify_all()
         return event
+    def queue(self):
+        try:return json.loads((self.state/'queue.json').read_text())
+        except (OSError,ValueError):return {'items':[],'paused':False}
+    def save_queue(self,queue):
+        temporary=self.state/'queue.json.tmp';temporary.write_text(json.dumps(queue));temporary.replace(self.state/'queue.json')
+        with CHANGED:self.queue_rev=getattr(self,'queue_rev',0)+1;CHANGED.notify_all()
+    def queue_view(self):
+        queue=self.queue()
+        return {'paused':queue['paused'],'items':[{'id':item['id'],'agent':item['data'].get('agent'),'model':item['data'].get('model',''),'text':agents.clip(item['data'].get('message',''),300),
+                 'files':len(item['data'].get('files') or [])} for item in queue['items']]}
     def notes(self):
         folder=self.dir/'.grevmind';folder.mkdir(exist_ok=True)
         brief,handoff=folder/'brief.md',folder/'handoff.md'
@@ -218,6 +228,7 @@ class Run(threading.Thread):
                 if self.parent:RUNS[self.project.slug]=self.parent
                 else:RUNS.pop(self.project.slug,None)
                 CHANGED.notify_all()
+            if not self.parent:drain(self.project)
     def work(self):
         project,agent=self.project,self.agent
         ensure_repo(project.dir);project.notes()
@@ -323,6 +334,7 @@ class Job(threading.Thread):
             self.project.add(type='done',agent='grevmind',ok=False,seconds=round(time.time()-self.started),stopped=self.stopped)
         finally:
             with CHANGED:RUNS.pop(self.project.slug,None);CHANGED.notify_all()
+            drain(self.project)
     def hand(self,worker,effort,message,title,**about):
         run=Run(self.project,agents.AGENTS[worker['agent']],worker['model'],effort,message,title=title,by='grevmind',files=self.files,**about)
         run.parent=self
@@ -632,6 +644,79 @@ def workers():
                       'project':project['slug'] if project else None})
     return found
 
+def begin(project,make):
+    with CHANGED:
+        if project.slug in RUNS:raise ValueError(RUNS[project.slug].agent.name+' is already working on this project')
+        if len(RUNS)>=MAX_RUNS:raise ValueError('Three projects are already busy; wait for one to finish')
+        RUNS[project.slug]=job=make()
+    job.start()
+
+def job(project,data):
+    """Check a request and return what will run it. A queued request is checked when it is added and again when its turn comes."""
+    message=str(data.get('message','')).strip()
+    if not message:raise ValueError('Say what you want done')
+    files=attachments(project,data.get('files') or [])
+    if data.get('agent')=='grevmind':
+        if not any(agent.ready()[0] for agent in agents.AGENTS.values()):raise ValueError('Sign a worker in first')
+        return lambda:Route(project,message[:60000],files=files)
+    if data.get('agent')=='grevmind-cloud':
+        if not planner.cloud(planner.available()):raise ValueError('None of Opus, Astra or Sol is free right now')
+        settings={'effort':str(data.get('effort') or '')[:20],'astra':'same' if data.get('model')=='same' else 'light'}
+        return lambda:Route(project,message[:60000],cloud=settings,files=files)
+    agent=agents.AGENTS.get(data.get('agent'))
+    if not agent:raise ValueError('Pick an agent')
+    ready,status=agent.ready()
+    if not ready:raise ValueError(agent.name+': '+status)
+    models={model['id']:model for model in agent.models()}
+    model=str(data.get('model') or '');effort=str(data.get('effort') or '')
+    if model not in models:raise ValueError('Unknown model for '+agent.name)
+    if effort and effort not in [level['id'] for level in models[model]['efforts']]:raise ValueError('That effort level is not available for this model')
+    return lambda:Run(project,agent,model,effort,message[:60000],files=files)
+
+QUEUE_LOCK=threading.Lock()
+MAX_QUEUE=10
+
+def settled(project):
+    """Whether the turn that just ended leaves things fit for the next queued message: not stopped, not failed, no plan waiting for approval."""
+    done=next((event for event in reversed(project.events) if event.get('type')=='done'),{})
+    return bool(done.get('ok')) and not done.get('stopped') and (project.meta().get('plan') or {}).get('status') not in ('waiting','paused')
+
+def drain(ended=None):
+    """Start the next queued message in each free project. Called whenever a turn ends, so messages sent while a worker was busy follow on."""
+    with QUEUE_LOCK:
+        if ended:
+            queue=ended.queue()
+            # Stopping, a failure or a plan to approve means Grev should look before anything else goes.
+            if queue['items'] and not queue['paused'] and not settled(ended):queue['paused']=True;ended.save_queue(queue)
+        for project in list(Project.cache.values()):
+            queue=project.queue()
+            if not queue['items'] or queue['paused'] or project.slug in RUNS:continue
+            item=queue['items'].pop(0)
+            try:make=job(project,item['data'])
+            except (ValueError,RuntimeError) as error:
+                queue['paused']=True;queue['items'].insert(0,item);project.save_queue(queue)
+                project.add(type='error',agent='grevmind',text='Your queued message could not start: '+str(error)[:200]);continue
+            project.save_queue(queue)
+            try:begin(project,make)
+            except ValueError:queue['items'].insert(0,item);project.save_queue(queue)  # three projects busy: it goes when one finishes
+
+def queue_action(project,data):
+    action=data.get('action')
+    with QUEUE_LOCK:
+        queue=project.queue()
+        if action=='add':
+            if len(queue['items'])>=MAX_QUEUE:raise ValueError('Up to '+str(MAX_QUEUE)+' messages can wait')
+            job(project,data)
+            queue['items'].append({'id':os.urandom(6).hex(),'t':round(time.time(),3),'data':{key:data.get(key) for key in ('agent','model','effort','message','files')}})
+        elif action=='remove':queue['items']=[item for item in queue['items'] if item['id']!=data.get('id')]
+        elif action=='clear':queue['items']=[]
+        elif action=='resume':queue['paused']=False
+        else:raise ValueError('Unknown queue action')
+        if not queue['items']:queue['paused']=False
+        project.save_queue(queue)
+    drain()  # nothing running (it ended between polls, or Grev resumed): go now
+    return project.queue_view()
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def send(self,code,data,kind='application/json'):
@@ -664,7 +749,7 @@ class Handler(BaseHTTPRequestHandler):
                 project=Project.get(pieces[1])
                 if len(pieces)==2:
                     brief,handoff=project.notes()
-                    return self.send(200,dict(project.summary(),brief=brief.read_text(),handoff=handoff.read_text(),events=project.events[-500:]))
+                    return self.send(200,dict(project.summary(),brief=brief.read_text(),handoff=handoff.read_text(),events=project.events[-500:],queue=project.queue_view()))
                 if pieces[2:]==['ship']:return self.send(200,ship_info(project,query.get('since','')))
                 if pieces[2:]==['upload']:
                     # Only pictures are sent back, for thumbnails; anything else could run as a page on the dashboard.
@@ -683,11 +768,11 @@ class Handler(BaseHTTPRequestHandler):
         deadline=time.time()+seconds
         with CHANGED:
             # The page says whether it thinks someone is working, so a turn that ended between polls shows at once.
-            before=running(project.slug) if busy is None or (busy=='1')==bool(RUNS.get(project.slug)) else 'changed'
-            while time.time()<deadline and project.events[-1:] and project.events[-1]['n']<=after and running(project.slug)==before:
+            before=running(project.slug) if busy is None or (busy=='1')==bool(RUNS.get(project.slug)) else 'changed';queued=getattr(project,'queue_rev',0)
+            while time.time()<deadline and project.events[-1:] and project.events[-1]['n']<=after and running(project.slug)==before and getattr(project,'queue_rev',0)==queued:
                 CHANGED.wait(max(0.1,deadline-time.time()))
             # Re-read the brief and handoff each time: agents rewrite them mid-turn.
-            return {'events':[event for event in project.events if event['n']>after],'running':running(project.slug),
+            return {'events':[event for event in project.events if event['n']>after],'running':running(project.slug),'queue':project.queue_view(),
                     'handoff':(project.dir/'.grevmind'/'handoff.md').read_text() if (project.dir/'.grevmind'/'handoff.md').exists() else ''}
     def do_POST(self):
         if not self.allowed():return self.send(401,{'error':'Not allowed'})
@@ -704,6 +789,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(pieces)==3 and pieces[0]=='projects':
                 project=Project.get(pieces[1]);action=pieces[2]
                 if action=='run':return self.start(project,data)
+                if action=='queue':return self.send(200,queue_action(project,data))
                 if action=='plan':return self.plan(project,data)
                 if action=='update':update(project,data);return self.send(200,{'ok':True})
                 if action=='stop':
@@ -723,12 +809,8 @@ class Handler(BaseHTTPRequestHandler):
         except KeyError:return self.send(404,{'error':'No such project'})
         except (ValueError,RuntimeError,subprocess.TimeoutExpired) as error:return self.send(400,{'error':str(error)})
         self.send(404,{'error':'Not found'})
-    def claim(self,project,job):
-        with CHANGED:
-            if project.slug in RUNS:raise ValueError(RUNS[project.slug].agent.name+' is already working on this project')
-            if len(RUNS)>=MAX_RUNS:raise ValueError('Three projects are already busy; wait for one to finish')
-            RUNS[project.slug]=job=job()
-        job.start()
+    def claim(self,project,make):
+        begin(project,make)
         return self.send(200,{'ok':True})
     def plan(self,project,data):
         current=project.meta().get('plan') or {}
@@ -741,26 +823,7 @@ class Handler(BaseHTTPRequestHandler):
         if action not in ('approve','resume'):raise ValueError('Unknown plan action')
         if current['status']!=('waiting' if action=='approve' else 'paused'):raise ValueError('That plan is '+current['status'])
         return self.claim(project,lambda:PlanRun(project,current['n']))
-    def start(self,project,data):
-        message=str(data.get('message','')).strip()
-        if not message:raise ValueError('Say what you want done')
-        files=attachments(project,data.get('files') or [])
-        if data.get('agent')=='grevmind':
-            if not any(agent.ready()[0] for agent in agents.AGENTS.values()):raise ValueError('Sign a worker in first')
-            return self.claim(project,lambda:Route(project,message[:60000],files=files))
-        if data.get('agent')=='grevmind-cloud':
-            if not planner.cloud(planner.available()):raise ValueError('None of Opus, Astra or Sol is free right now')
-            settings={'effort':str(data.get('effort') or '')[:20],'astra':'same' if data.get('model')=='same' else 'light'}
-            return self.claim(project,lambda:Route(project,message[:60000],cloud=settings,files=files))
-        agent=agents.AGENTS.get(data.get('agent'))
-        if not agent:raise ValueError('Pick an agent')
-        ready,status=agent.ready()
-        if not ready:raise ValueError(agent.name+': '+status)
-        models={model['id']:model for model in agent.models()}
-        model=str(data.get('model') or '');effort=str(data.get('effort') or '')
-        if model not in models:raise ValueError('Unknown model for '+agent.name)
-        if effort and effort not in [level['id'] for level in models[model]['efforts']]:raise ValueError('That effort level is not available for this model')
-        return self.claim(project,lambda:Run(project,agent,model,effort,message[:60000],files=files))
+    def start(self,project,data):return self.claim(project,job(project,data))
     def undo(self,project,data):
         base,now=str(data.get('base','')),str(data.get('head',''))
         if not (SHA.match(base) and SHA.match(now)):raise ValueError('Bad checkpoint')
@@ -824,6 +887,12 @@ def main():
     STATE.mkdir(parents=True,exist_ok=True)
     agents.opencode_config()
     reload_when_shipped()
+    # Messages queued before a restart carry on once it is back.
+    for folder in STATE.iterdir() if STATE.exists() else []:
+        if (folder/'queue.json').exists():
+            try:Project.get(folder.name)
+            except KeyError:pass
+    drain()
     ThreadingHTTPServer(('0.0.0.0',8095),Handler).serve_forever()
 
 if __name__=='__main__':main()

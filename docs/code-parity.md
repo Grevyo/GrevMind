@@ -9,6 +9,7 @@ Audit of 30 October 2026. The Code page drives the same Codex and Claude Code pr
 - Tool calls: commands, edits, searches and plan updates appear as steps with their output. Claude's edits now show the lines changed (fixed in this audit).
 - Diffs and undo: every turn is a checkpoint, with a full diff viewer, Undo and "ask the other worker to review".
 - Attachments: attach, paste or drop files and screenshots (up to 8, 20 MB each). Codex gets pictures with `--image`, Claude opens them itself, and the local coder gets `--file` (added after this audit).
+- Sending while it works: type while a worker runs and the message queues on the workbench (up to 10), going as the next turn when it finishes. The queue pauses after Stop, a failure or a plan to approve. Steering mid-turn isn't possible: the CLIs take one prompt per turn (added after this audit).
 - Usage: 5-hour and weekly allowance for both. Each turn now shows its tokens and how far the allowance moved (added in this audit).
 
 ## Costs the apps don't have
@@ -21,7 +22,6 @@ Audit of 30 October 2026. The Code page drives the same Codex and Claude Code pr
 | Reasoning | Shown as "thinking" | Hidden | Parse Codex `reasoning` items and Claude `thinking` blocks into collapsed steps. |
 | Model switch | The conversation continues | A new session starts; the shared chat is the context | Pass the old session's summary, or keep one session per worker across models where the CLI allows. |
 | Live typing | Text streams word by word | Each message appears when complete | Claude: `--include-partial-messages`. Codex exec only gives complete messages. |
-| Sending while it works | You can type to steer or queue | Input is blocked; the button is Stop | Queue the message in the workbench and send it as the next turn when the run ends. |
 | New conversation | "New chat" or /clear in the same project | One chat per project; session resets only on model change | Add a "Fresh session" button that clears the worker's saved session id. |
 | Approvals | Ask before commands and edits | Everything runs without asking, inside the container | By design (the container is the sandbox, checkpoints give undo). A per-project "ask first" would need the CLIs' approval prompts piped back to the page. |
 | Slash commands | /compact, /review, /init and so on | Not offered | Map a few to plain prompts (review = the existing Review button). The CLIs compact long sessions on their own. |

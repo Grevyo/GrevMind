@@ -374,6 +374,42 @@ class DashboardLayoutTests(unittest.TestCase):
                 run=[data for path,data in self.posts if path.endswith('/run')]
                 self.assertEqual(run[-1]['files'],['.grevmind/uploads/20261030-070000-abc123-bug.png']);expect(self.page.locator('#files')).to_be_hidden()
         self.assertEqual(self.errors,[])
+    def test_code_queues_messages_while_a_worker_runs(self):
+        self.usage_team=[{'id':'codex','name':'Codex','kind':'cloud','ready':True,'models':[{'id':'','name':'Default','efforts':[]}]}]
+        state={'items':[],'paused':False};sent=[]
+        def project(route):
+            path=urlsplit(route.request.url).path
+            if path.endswith('/queue'):
+                data=route.request.post_data_json;sent.append(data)
+                if data['action']=='add':state['items'].append({'id':'q%d'%len(state['items']),'agent':data['agent'],'model':'','text':data['message'],'files':len(data['files'])})
+                elif data['action']=='remove':state['items']=[i for i in state['items'] if i['id']!=data['id']]
+                elif data['action']=='resume':state['paused']=False
+                return route.fulfill(body=json.dumps(state),content_type='application/json')
+            if path.endswith('/stop'):sent.append({'action':'stop'});return route.fulfill(body='{}',content_type='application/json')
+            if path.endswith('/events'):return route.fulfill(status=503,body='{}')
+            route.fulfill(body=json.dumps({'name':'Demo','brief':'','handoff':'','events':[],'queue':state,
+                'running':{'agent':'codex','model':'','activity':'Thinking','started':0}}),content_type='application/json')
+        self.page.route('**/api/code/projects/demo**',project)
+        for width in [1440,390]:
+            with self.subTest(width=width):
+                state.update(items=[],paused=False);sent.clear();self.page.goto('about:blank');self.open('/code#demo',width)
+                go=self.page.locator('#go');self.assertEqual(go.get_attribute('aria-label'),'Stop');expect(self.page.locator('#queue')).to_be_hidden()
+                self.page.locator('#box').fill('Then add tests');self.assertEqual(go.get_attribute('aria-label'),'Queue message for when it finishes')
+                self.page.locator('#box').press('Enter')
+                expect(self.page.locator('#queue .qitem')).to_have_count(1);self.assertEqual(sent[-1]['action'],'add');self.assertEqual(sent[-1]['message'],'Then add tests')
+                self.assertIn('1 message waiting',self.page.locator('#queue').inner_text());self.assertEqual(self.page.locator('#box').input_value(),'')
+                self.assertEqual(go.get_attribute('aria-label'),'Stop')  # empty box: the button stops the run again
+                go.click();self.assertEqual(sent[-1],{'action':'stop'})
+                # Paused after a stop: Grev decides what happens next.
+                state['paused']=True;self.page.locator('#box').fill('And docs');self.page.locator('#box').press('Enter')
+                expect(self.page.locator('#queue .qitem')).to_have_count(2);self.assertIn('paused',self.page.locator('#queue .qhead').inner_text())
+                self.page.screenshot(path=str(ROOT.parent/'runtime'/('code-queue-%d.png'%width)))
+                self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width)
+                self.page.get_by_role('button',name='Send next').click();self.assertEqual(sent[-1]['action'],'resume')
+                expect(self.page.locator('#queue .qhead')).not_to_contain_text('paused')
+                self.page.locator('#queue .qitem').first.get_by_role('button').click();self.assertEqual(sent[-1],{'action':'remove','id':'q0'})
+                expect(self.page.locator('#queue .qitem')).to_have_count(1)
+        self.assertEqual(self.errors,[])
     def test_corrupt_storage_and_escape_cancel(self):
         self.open('/chat');self.page.evaluate("localStorage.setItem('gm-ui-layout-v1-/chat-desktop','{bad')")
         self.page.reload();self.arrange('Main panels');self.page.keyboard.press('Escape')
