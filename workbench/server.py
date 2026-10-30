@@ -2,7 +2,7 @@
 share. Each project has one chat, one agent working at a time, a handoff note
 every agent updates for the next, and a git checkpoint after every turn so any
 turn can be undone. Only the dashboard talks to this, with a shared token."""
-import hmac,json,os,pathlib,re,shutil,signal,subprocess,sys,tempfile,threading,time,types
+import hmac,json,mimetypes,os,pathlib,re,shutil,signal,subprocess,sys,tempfile,threading,time,types
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import parse_qs,urlsplit
 sys.path.insert(0,str(pathlib.Path(__file__).parent))
@@ -164,15 +164,43 @@ def allowance_change(before,after,started):
         found.append({'label':window['label'],'used':window['used'],'change':change})
     return found
 
+# Attachments live in the project's .grevmind/uploads, which git ignores, so they never land in a checkpoint.
+UPLOAD_BYTES=20<<20
+MAX_FILES=8
+IMAGES={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp'}
+
+def upload(project,name,data):
+    name=re.sub(r'[^A-Za-z0-9._-]+','-',pathlib.Path(str(name or '')).name).strip('.-')[:80] or 'file'
+    if not data:raise ValueError('That file is empty')
+    if len(data)>UPLOAD_BYTES:raise ValueError('Files can be up to 20 MB')
+    folder=project.dir/'.grevmind'/'uploads';folder.mkdir(parents=True,exist_ok=True)
+    path=folder/(time.strftime('%Y%m%d-%H%M%S')+'-'+os.urandom(3).hex()+'-'+name);path.write_bytes(data)
+    return {'path':str(path.relative_to(project.dir)),'name':name,'image':path.suffix.lower() in IMAGES,'size':len(data)}
+
+def attachments(project,files):
+    """The uploaded files a message names, checked to be this project's own uploads."""
+    if not isinstance(files,list) or len(files)>MAX_FILES:raise ValueError('Attach up to '+str(MAX_FILES)+' files')
+    folder=(project.dir/'.grevmind'/'uploads').resolve();found=[]
+    for name in files:
+        path=(project.dir/str(name)).resolve()
+        if path.parent!=folder or not path.is_file():raise ValueError('An attachment has gone; attach it again')
+        found.append(str(path.relative_to(project.dir.resolve())))
+    return found
+
+def attached(files):
+    if not files:return ''
+    return '\n\nAttached files (in this project; look at them, images are screenshots or pictures from the user):\n'+'\n'.join('- '+name for name in files)
+
 def agent_env():
     env={key:value for key,value in os.environ.items() if not key.startswith('WORKBENCH_')}
     env.update(NO_COLOR='1',TERM='dumb',DISABLE_AUTOUPDATER='1',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',GIT_TERMINAL_PROMPT='0')
     return env
 
 class Run(threading.Thread):
-    def __init__(self,project,agent,model,effort,message,title=None,**about):
+    def __init__(self,project,agent,model,effort,message,title=None,files=(),**about):
         super().__init__(daemon=True)
-        self.project,self.agent,self.model,self.effort,self.message=project,agent,model,effort,message
+        self.project,self.agent,self.model,self.effort,self.message=project,agent,model,effort,message;self.files=list(files)
+        if self.files:about['files']=self.files
         self.title=title or message;self.parent=None;self.result=None
         self.activity='Starting';self.started=time.time();self.proc=None;self.stopped=False;self.tokens={}
         # about: by='grevmind' plus why it was sent (reason) or which plan step it is (step).
@@ -198,9 +226,10 @@ class Run(threading.Thread):
         mine=sessions.get(agent.id) or {}
         # Carry on the agent's own conversation when the model is unchanged; it then only needs the chat since its last turn.
         session=mine.get('id') if mine.get('model','')==self.model else None
-        ok,said,found,error=self.call(prompt(project,agent,self.message,mine.get('last') if session else None,self.request),session)
+        message=self.message+attached(self.files)
+        ok,said,found,error=self.call(prompt(project,agent,message,mine.get('last') if session else None,self.request),session)
         if session and not ok and not said and not self.stopped:
-            ok,said,found,error=self.call(prompt(project,agent,self.message,None,self.request),None)
+            ok,said,found,error=self.call(prompt(project,agent,message,None,self.request),None)
         if error and not self.stopped:project.add(type='error',agent=agent.id,text=error)
         self.note('Saving a checkpoint')
         spend=allowance_change(before,reading(agent,self.started),self.started)
@@ -212,7 +241,7 @@ class Run(threading.Thread):
         if found:meta['sessions'][agent.id]={'id':found,'model':self.model,'last':done['n']}
         project.save_meta(meta)
     def call(self,text,session):
-        args=self.agent.command(self.model,self.effort,session)
+        args=self.agent.attach(self.agent.command(self.model,self.effort,session),self.files)
         if not self.agent.stdin:args=args+[text]
         self.proc=subprocess.Popen(args,cwd=self.project.dir,stdin=subprocess.PIPE if self.agent.stdin else subprocess.DEVNULL,
                                    stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=agent_env(),start_new_session=True,text=True,encoding='utf-8',errors='replace',bufsize=1)
@@ -280,7 +309,7 @@ def set_plan(project,status,text,**more):
 class Job(threading.Thread):
     """GrevMind holding a project: it keeps the project's slot while it works, and lends it to
     each worker it hands to, so nobody else can start in between."""
-    agent=GREVMIND;model='';parent=None
+    agent=GREVMIND;model='';parent=None;files=()
     def __init__(self,project):
         super().__init__(daemon=True)
         self.project=project;self.activity='Starting';self.started=time.time();self.stopped=False;self.child=None;self.proc=None
@@ -295,7 +324,7 @@ class Job(threading.Thread):
         finally:
             with CHANGED:RUNS.pop(self.project.slug,None);CHANGED.notify_all()
     def hand(self,worker,effort,message,title,**about):
-        run=Run(self.project,agents.AGENTS[worker['agent']],worker['model'],effort,message,title=title,by='grevmind',**about)
+        run=Run(self.project,agents.AGENTS[worker['agent']],worker['model'],effort,message,title=title,by='grevmind',files=self.files,**about)
         run.parent=self
         with CHANGED:RUNS[self.project.slug]=run;self.child=run;CHANGED.notify_all()
         run.run();self.child=None
@@ -318,10 +347,10 @@ def asking(project,before):
 class Route(Job):
     """A request to GrevMind: Gemma picks one worker and adds notes, or a cloud planner splits it
     into steps that wait for the user's approval."""
-    def __init__(self,project,message,cloud=None):
+    def __init__(self,project,message,cloud=None,files=()):
         # cloud: {'effort','astra'} for Cloud mode, where only Opus, Astra and Sol work and a cloud model picks.
-        super().__init__(project);self.message=message;self.cloud=cloud;self.routing=not cloud;self.cleaned='';self.named=[];self.picker={}
-        self.request=project.add(type='user',agent='grevmind',text=message,**({'cloud':True} if cloud else {}))['n']
+        super().__init__(project);self.message=message;self.cloud=cloud;self.routing=not cloud;self.cleaned='';self.named=[];self.picker={};self.files=list(files)
+        self.request=project.add(type='user',agent='grevmind',text=message,**({'cloud':True} if cloud else {}),**({'files':self.files} if self.files else {}))['n']
     def work(self):
         project=self.project;ensure_repo(project.dir)
         brief,handoff=(path.read_text() for path in project.notes())
@@ -348,7 +377,7 @@ class Route(Job):
                 self.note(judge[0]['name']+(' is tidying the prompt for '+wanted['name'] if wanted else ' is picking the right model'))
                 # Picking spends the picker's allowance too, so its tokens are shown with the turn.
                 spent=lambda usage:self.picker.update(name=judge[0]['name'],tokens=usage)
-                try:choice=self.readonly(lambda:planner.cloud_triage(project.dir,agent_env(),self.message,brief,handoff,workers,*judge,note=self.note,hold=self.hold,asked=wanted,named=named,settings=self.cloud,spent=spent))
+                try:choice=self.readonly(lambda:planner.cloud_triage(project.dir,agent_env(),self.message+attached(self.files),brief,handoff,workers,*judge,note=self.note,hold=self.hold,asked=wanted,named=named,settings=self.cloud,spent=spent))
                 except Exception:choice={}
                 if isinstance(choice,dict):self.cleaned=str(choice.get('task') or '').strip()[:20000]
             picked=planner.check(choice,workers)
@@ -358,7 +387,7 @@ class Route(Job):
             else:choice['reason']=str(choice.get('reason') or '').strip()+' (picked by '+judge[0]['name']+')'
         else:
             self.note('Picking the right worker')
-            try:choice=planner.triage(self.message,brief,handoff,workers);by='gemma'
+            try:choice=planner.triage(self.message+attached(self.files),brief,handoff,workers);by='gemma'
             except Exception as error:choice={};by='was busy' if 'busy' in str(error) else 'could not be reached'
             picked=planner.check(choice,workers)
             if not picked:
@@ -388,7 +417,7 @@ class Route(Job):
         if not picked:return False
         worker,effort=picked;folder=self.project.dir
         self.note(worker['name']+' is writing a plan')
-        request=(self.cleaned or self.message)+self.original()+(planner.assignment(self.named) if self.named else '')
+        request=(self.cleaned or self.message)+self.original()+(planner.assignment(self.named) if self.named else '')+attached(self.files)
         spent={}
         try:plan=planner.tidy(self.readonly(lambda:planner.write_plan(folder,agent_env(),request,brief,handoff,workers,worker,effort,note=self.note,hold=self.hold,spent=spent.update)),workers)
         except Exception as error:
@@ -401,6 +430,7 @@ class Route(Job):
         extra={'cloud':self.cloud} if self.cloud else {}
         if self.named:extra['named']=[w['id'] for w in self.named]
         if spent:extra['tokens']=spent
+        if self.files:extra['files']=self.files
         if self.picker:extra['picker']=self.picker
         event=self.project.add(type='plan',agent='grevmind',planner=worker['name'],request=self.message,status='waiting',**extra,**plan)
         meta=self.project.meta();meta['plan']={'n':event['n'],'status':'waiting','done':[]};self.project.save_meta(meta)
@@ -436,6 +466,7 @@ class PlanRun(Job):
     def work(self):
         project=self.project
         plan=next(event for event in project.events if event['n']==self.number and event['type']=='plan')
+        self.files=[name for name in plan.get('files',[]) if (project.dir/name).is_file()]
         done=set(project.meta()['plan'].get('done',[]));steps=plan['steps']
         set_plan(project,'running','Started.' if not done else 'Resumed.')
         for index,step in enumerate(steps,1):
@@ -635,6 +666,11 @@ class Handler(BaseHTTPRequestHandler):
                     brief,handoff=project.notes()
                     return self.send(200,dict(project.summary(),brief=brief.read_text(),handoff=handoff.read_text(),events=project.events[-500:]))
                 if pieces[2:]==['ship']:return self.send(200,ship_info(project,query.get('since','')))
+                if pieces[2:]==['upload']:
+                    # Only pictures are sent back, for thumbnails; anything else could run as a page on the dashboard.
+                    name=attachments(project,[query.get('path','')])[0];kind=IMAGES.get(pathlib.Path(name).suffix.lower())
+                    if not kind:raise ValueError('Only pictures can be shown')
+                    return self.send(200,(project.dir/name).read_bytes(),kind)
                 if pieces[2:]==['events']:return self.send(200,self.wait(project,int(query.get('after',0)),min(int(query.get('wait',0)),25),query.get('busy')))
                 if pieces[2:]==['diff']:
                     base,now=query.get('base',''),query.get('head','')
@@ -655,8 +691,12 @@ class Handler(BaseHTTPRequestHandler):
                     'handoff':(project.dir/'.grevmind'/'handoff.md').read_text() if (project.dir/'.grevmind'/'handoff.md').exists() else ''}
     def do_POST(self):
         if not self.allowed():return self.send(401,{'error':'Not allowed'})
-        pieces,_=self.route()
+        pieces,query=self.route()
         try:
+            if len(pieces)==3 and pieces[0]=='projects' and pieces[2]=='upload':
+                length=int(self.headers.get('Content-Length','0'))
+                if not 0<length<=UPLOAD_BYTES:raise ValueError('Files can be up to 20 MB')
+                return self.send(200,upload(Project.get(pieces[1]),query.get('name'),self.rfile.read(length)))
             data=self.body()
             if pieces==['projects']:return self.send(200,{'slug':create(data)})
             if pieces and pieces[0]=='folders' and len(pieces)<=2:return self.send(200,folder_action(pieces,data))
@@ -704,13 +744,14 @@ class Handler(BaseHTTPRequestHandler):
     def start(self,project,data):
         message=str(data.get('message','')).strip()
         if not message:raise ValueError('Say what you want done')
+        files=attachments(project,data.get('files') or [])
         if data.get('agent')=='grevmind':
             if not any(agent.ready()[0] for agent in agents.AGENTS.values()):raise ValueError('Sign a worker in first')
-            return self.claim(project,lambda:Route(project,message[:60000]))
+            return self.claim(project,lambda:Route(project,message[:60000],files=files))
         if data.get('agent')=='grevmind-cloud':
             if not planner.cloud(planner.available()):raise ValueError('None of Opus, Astra or Sol is free right now')
             settings={'effort':str(data.get('effort') or '')[:20],'astra':'same' if data.get('model')=='same' else 'light'}
-            return self.claim(project,lambda:Route(project,message[:60000],cloud=settings))
+            return self.claim(project,lambda:Route(project,message[:60000],cloud=settings,files=files))
         agent=agents.AGENTS.get(data.get('agent'))
         if not agent:raise ValueError('Pick an agent')
         ready,status=agent.ready()
@@ -719,7 +760,7 @@ class Handler(BaseHTTPRequestHandler):
         model=str(data.get('model') or '');effort=str(data.get('effort') or '')
         if model not in models:raise ValueError('Unknown model for '+agent.name)
         if effort and effort not in [level['id'] for level in models[model]['efforts']]:raise ValueError('That effort level is not available for this model')
-        return self.claim(project,lambda:Run(project,agent,model,effort,message[:60000]))
+        return self.claim(project,lambda:Run(project,agent,model,effort,message[:60000],files=files))
     def undo(self,project,data):
         base,now=str(data.get('base','')),str(data.get('head',''))
         if not (SHA.match(base) and SHA.match(now)):raise ValueError('Bad checkpoint')

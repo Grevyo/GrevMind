@@ -8,6 +8,7 @@ Audit of 30 October 2026. The Code page drives the same Codex and Claude Code pr
 - Stop: stops the worker and anything it started.
 - Tool calls: commands, edits, searches and plan updates appear as steps with their output. Claude's edits now show the lines changed (fixed in this audit).
 - Diffs and undo: every turn is a checkpoint, with a full diff viewer, Undo and "ask the other worker to review".
+- Attachments: attach, paste or drop files and screenshots (up to 8, 20 MB each). Codex gets pictures with `--image`, Claude opens them itself, and the local coder gets `--file` (added after this audit).
 - Usage: 5-hour and weekly allowance for both. Each turn now shows its tokens and how far the allowance moved (added in this audit).
 
 ## Costs the apps don't have
@@ -22,7 +23,6 @@ Audit of 30 October 2026. The Code page drives the same Codex and Claude Code pr
 | Live typing | Text streams word by word | Each message appears when complete | Claude: `--include-partial-messages`. Codex exec only gives complete messages. |
 | Sending while it works | You can type to steer or queue | Input is blocked; the button is Stop | Queue the message in the workbench and send it as the next turn when the run ends. |
 | New conversation | "New chat" or /clear in the same project | One chat per project; session resets only on model change | Add a "Fresh session" button that clears the worker's saved session id. |
-| Attachments and images | Drag in files and screenshots | Not possible | Upload into the project's .grevmind/uploads (git-excluded) and name the paths in the prompt; both CLIs read images by path. |
 | Approvals | Ask before commands and edits | Everything runs without asking, inside the container | By design (the container is the sandbox, checkpoints give undo). A per-project "ask first" would need the CLIs' approval prompts piped back to the page. |
 | Slash commands | /compact, /review, /init and so on | Not offered | Map a few to plain prompts (review = the existing Review button). The CLIs compact long sessions on their own. |
 | Context left | Shows how full the context is | Not shown | Each turn's token count is now shown. A full meter needs the model's context size from the CLI. |

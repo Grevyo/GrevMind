@@ -42,6 +42,7 @@ class Agent:
     def ready(self):return True,'Ready'
     def models(self):return []
     def usage(self,since=0):return None
+    def attach(self,args,files):return args  # Claude opens attached files itself; the prompt names them
     def command(self,model,effort,session):raise NotImplementedError
     def parse(self,line):return []
 
@@ -79,6 +80,10 @@ class Codex(Agent):
         if model:args+=['-m',model]
         if effort:args+=['-c','model_reasoning_effort="'+effort+'"']
         return args+(['resume',session,'-'] if session else ['-'])
+    def attach(self,args,files):
+        # Codex can't see pixels through its shell, so pictures go with the prompt (before the final "-").
+        images=['--image='+name for name in files if pathlib.Path(name).suffix.lower() in ('.png','.jpg','.jpeg','.gif','.webp')]
+        return args[:-1]+images+args[-1:]
     def parse(self,line):
         kind=line.get('type')
         if kind=='thread.started':return [{'type':'session','id':line.get('thread_id')}]
@@ -243,6 +248,7 @@ class Local(Agent):
         except Exception:return False,'Not reachable'
         return True,'Asleep, wakes in about a minute' if state in ('asleep','sleeping','stopped') else 'Ready'
     def models(self):return [{'id':'grevmind/coder','name':self.name,'efforts':[],'default_effort':''}]
+    def attach(self,args,files):return args+['--file='+name for name in files]
     def command(self,model,effort,session):
         args=[str(BIN/'opencode'),'run','--format','json','--auto','-m',model or 'grevmind/coder']
         return args+(['--session',session] if session else [])

@@ -125,6 +125,15 @@ class ParserTests(unittest.TestCase):
                                       {'type':'text','sessionID':'ses1','part':{'text':'All green.'}}])
         self.assertEqual([event['type'] for event in events],['session','tool','session','text'])
         self.assertEqual(events[1]['label'],'Ran pytest')
+    def test_each_cli_gets_attachments_its_own_way(self):
+        files=['.grevmind/uploads/a.png','.grevmind/uploads/b.txt']
+        codex=agents.Codex().attach(agents.Codex().command('gpt-6.1-sol','',None),files)
+        self.assertEqual(codex[-2:],['--image=.grevmind/uploads/a.png','-'])  # pictures only; "-" (prompt on stdin) stays last
+        self.assertNotIn('--image=.grevmind/uploads/b.txt',codex)
+        resumed=agents.Codex().attach(agents.Codex().command('','','thread-1'),files)
+        self.assertEqual(resumed[-4:],['resume','thread-1','--image=.grevmind/uploads/a.png','-'])
+        self.assertEqual(agents.Local().attach(['opencode','run'],files),['opencode','run','--file=.grevmind/uploads/a.png','--file=.grevmind/uploads/b.txt'])
+        self.assertEqual(agents.Claude().attach(['claude','-p'],files),['claude','-p'])  # Claude reads them from the prompt
     def test_claude_edits_show_what_changed(self):
         edit=agents.Claude.tool('Edit',{'file_path':'/work/demo/a.py','old_string':'x = 1','new_string':'x = 2\ny = 3'})
         self.assertEqual((edit['label'],edit['detail']),('Edited a.py','/work/demo/a.py\n- x = 1\n+ x = 2\n+ y = 3'))
@@ -237,6 +246,26 @@ class WorkbenchTests(unittest.TestCase):
         done=project.events[-1]
         self.assertEqual(done['allowance'],[{'label':'5h','used':42,'change':2}])
         self.assertEqual(done['tokens'],{})  # the fake reports none; the page says so rather than inventing a figure
+    def test_attachments_upload_reach_the_worker_and_stay_out_of_checkpoints(self):
+        project=server.Project.get(server.create({'name':'Shots'}))
+        shot=server.upload(project,'../../My Screenshot (1).png',b'\x89PNG fixture')
+        self.assertTrue(shot['image']);self.assertTrue(shot['path'].startswith('.grevmind/uploads/'));self.assertTrue(shot['path'].endswith('-My-Screenshot-1-.png'))
+        notes=server.upload(project,'notes.txt',b'hello')
+        for bad in ([],b''):
+            with self.assertRaises(ValueError):server.upload(project,'x',bad or b'')
+        with self.assertRaises(ValueError):server.upload(project,'big.bin',b'x'*(server.UPLOAD_BYTES+1))
+        (project.dir/'app.py').write_text('x')
+        for bad in (['app.py'],['.grevmind/uploads/missing.png'],['.grevmind/uploads/../brief.md'],['../other/'+notes['path']],[shot['path']]*9,'nope'):
+            with self.assertRaises(ValueError):server.attachments(project,bad)
+        files=server.attachments(project,[shot['path'],notes['path']])
+        sent=[];self.agent.attach=lambda args,names:sent.append(names) or args
+        run=server.Run(project,self.agent,'','','What is wrong here?',files=files);server.RUNS[project.slug]=run;run.start();run.join(30)
+        self.assertEqual(sent,[files])  # the worker gets them its own way (Codex: --image, local: --file)
+        prompt=(project.dir/'prompt.txt').read_text()
+        self.assertIn('What is wrong here?',prompt);self.assertIn('Attached files',prompt);self.assertIn(shot['path'],prompt);self.assertIn(notes['path'],prompt)
+        user=next(e for e in project.events if e['type']=='user');self.assertEqual((user['text'],user['files']),('What is wrong here?',files))
+        checkpoint=next(e for e in project.events if e['type']=='checkpoint')
+        self.assertFalse([name for name,_,_ in checkpoint['files'] if 'uploads' in name])
     def test_undo_reverts_a_checkpoint(self):
         project=server.Project.get(server.create({'name':'Undo me'}))
         self.turn(project,'Make app.py')
@@ -290,6 +319,18 @@ class GrevMindTests(WorkbenchTests):
         job=server.RUNS.get(project.slug)
         if job:job.join(60);self.assertFalse(job.is_alive())
         self.assertNotIn(project.slug,server.RUNS)
+    def test_grevmind_hands_attachments_on_with_the_job(self):
+        seen=[]
+        def triage(request,*args):seen.append(request);return {'decision':'single','worker':'fake:','effort':'','reason':'Small job.','notes':''}
+        planner.triage=triage;self.agent.attach=lambda args,names:args  # the fake can't take Codex's --image
+        project=server.Project.get(server.create({'name':'Routed shots'}))
+        shot=server.upload(project,'bug.png',b'png')['path']
+        self.ask(project,'start',agent='grevmind',message='Fix what this shows',files=[shot])
+        self.assertIn(shot,seen[0])  # the picker knows a picture came with it
+        users=[e for e in project.events if e['type']=='user']
+        self.assertEqual([u.get('files') for u in users],[[shot],[shot]])
+        self.assertIn(shot,(project.dir/'prompt.txt').read_text())
+        with self.assertRaises(ValueError):self.handler.start(project,{'agent':'grevmind','message':'x','files':['app.py']})
     def test_gemma_picks_a_worker_and_its_notes_reach_them(self):
         planner.triage=lambda *args:{'decision':'single','worker':'fake:','effort':'','reason':'Small job.','notes':'- Only touch app.py'}
         project=server.Project.get(server.create({'name':'Routed'}))
@@ -460,5 +501,26 @@ class CloudModeTests(GrevMindTests):
         self.assertEqual(planner.cloud_fallback('x',[astra,opus,sol])[0]['id'],'codex:gpt-6.1-sol')
         planner.CLOUD=self.cloud_saved[0]
         self.assertEqual([w['id'] for w in planner.cloud([astra,opus,sol,sonnet])],['codex:gpt-6-astra','claude:opus','codex:gpt-6.1-sol'])
+
+class UploadHttpTests(WorkbenchTests):
+    def test_upload_and_show_pictures_only(self):
+        import http.server,threading,urllib.error,urllib.request
+        project=server.Project.get(server.create({'name':'Web shots'}))
+        old=server.TOKEN;server.TOKEN='k'*40
+        httpd=http.server.ThreadingHTTPServer(('127.0.0.1',0),server.Handler);threading.Thread(target=httpd.serve_forever,daemon=True).start()
+        def call(method,path,body=None):
+            request=urllib.request.Request('http://127.0.0.1:%d%s'%(httpd.server_port,path),data=body,method=method,headers={'X-Workbench-Token':'k'*40})
+            try:
+                with urllib.request.urlopen(request,timeout=10) as response:return response.status,response.read(),response.headers['Content-Type']
+            except urllib.error.HTTPError as error:return error.code,error.read(),''
+        try:
+            code,body,_=call('POST','/projects/web-shots/upload?name=shot.png',b'\x89PNG')
+            shot=json.loads(body)['path'];self.assertEqual(code,200)
+            self.assertEqual(call('GET','/projects/web-shots/upload?path='+shot),(200,b'\x89PNG','image/png'))
+            page=json.loads(call('POST','/projects/web-shots/upload?name=evil.html',b'<script>')[1])['path']
+            self.assertEqual(call('GET','/projects/web-shots/upload?path='+page)[0],400)  # never served as a page on the dashboard
+            self.assertEqual(call('GET','/projects/web-shots/upload?path=.grevmind/brief.md')[0],400)
+            self.assertEqual(call('POST','/projects/web-shots/upload?name=x',b'')[0],400)
+        finally:httpd.shutdown();httpd.server_close();server.TOKEN=old
 
 if __name__=='__main__':unittest.main()

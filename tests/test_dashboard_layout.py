@@ -342,6 +342,38 @@ class DashboardLayoutTests(unittest.TestCase):
                 self.page.screenshot(path=str(ROOT.parent/'runtime'/('code-usage-%d.png'%width)))
                 self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width)
         self.assertEqual(self.errors,[])
+    def test_code_attachments_upload_send_and_show(self):
+        png=(ROOT/'assets'/'logo.png').read_bytes();uploads=[]
+        self.usage_team=[{'id':'codex','name':'Codex','kind':'cloud','ready':True,'models':[{'id':'','name':'Default','efforts':[]}]}]
+        def upload(route):
+            name=urlsplit(route.request.url).query.split('name=')[1]
+            if name=='huge.bin':return route.fulfill(status=400,body=json.dumps({'error':'Files can be up to 20 MB'}),content_type='application/json')
+            uploads.append((name,len(route.request.post_data_buffer)))
+            route.fulfill(body=json.dumps({'path':'.grevmind/uploads/20261030-070000-abc123-'+name,'name':name,'image':name.endswith('.png'),'size':1}),content_type='application/json')
+        def image(route):route.fulfill(body=png,content_type='image/png')
+        sent={'n':9,'type':'user','agent':'codex','text':'What is wrong here?','files':['.grevmind/uploads/20261030-070000-abc123-bug.png','.grevmind/uploads/20261030-070000-abc123-log.txt']}
+        def project(route):route.fulfill(body=json.dumps({'name':'Demo','brief':'','handoff':'','running':None,'events':[sent]}),content_type='application/json')
+        self.page.route('**/api/code/projects/demo/upload?name=*',upload);self.page.route('**/api/code/projects/demo/upload?path=*',image)
+        self.page.route('**/api/code/projects/demo',project)
+        for width in [1440,390]:
+            with self.subTest(width=width):
+                uploads.clear();self.posts.clear();self.page.goto('about:blank');self.open('/code#demo',width)
+                # The message they went with: a thumbnail for the picture, a chip for the rest.
+                thumb=self.page.locator('.msg.user .files img');expect(thumb).to_have_count(1)
+                self.assertIn('upload?path=.grevmind%2Fuploads%2F20261030-070000-abc123-bug.png',thumb.get_attribute('src'))
+                self.assertTrue(thumb.evaluate('i=>i.complete&&i.naturalWidth>0'));self.assertIn('log.txt',self.page.locator('.msg.user .files').inner_text())
+                self.page.locator('#pick').set_input_files([{'name':'bug.png','mimeType':'image/png','buffer':png},{'name':'huge.bin','mimeType':'application/octet-stream','buffer':b'x'}])
+                chips=self.page.locator('#files .file');expect(chips).to_have_count(2);expect(chips.nth(1)).to_contain_text('Files can be up to 20 MB')
+                self.assertEqual(uploads,[('bug.png',len(png))])
+                self.page.locator('#box').fill('Fix this');self.assertTrue(self.page.locator('#go').is_disabled())  # a failed upload has to go first
+                chips.nth(1).locator('button').click();expect(chips).to_have_count(1);self.assertFalse(self.page.locator('#go').is_disabled())
+                preview=chips.nth(0).locator('img');self.page.wait_for_timeout(200);self.assertTrue(preview.evaluate('i=>i.complete&&i.naturalWidth>0'))
+                self.page.screenshot(path=str(ROOT.parent/'runtime'/('code-attach-%d.png'%width)))
+                self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width)
+                self.page.locator('#go').click();self.page.wait_for_timeout(200)
+                run=[data for path,data in self.posts if path.endswith('/run')]
+                self.assertEqual(run[-1]['files'],['.grevmind/uploads/20261030-070000-abc123-bug.png']);expect(self.page.locator('#files')).to_be_hidden()
+        self.assertEqual(self.errors,[])
     def test_corrupt_storage_and_escape_cancel(self):
         self.open('/chat');self.page.evaluate("localStorage.setItem('gm-ui-layout-v1-/chat-desktop','{bad')")
         self.page.reload();self.arrange('Main panels');self.page.keyboard.press('Escape')

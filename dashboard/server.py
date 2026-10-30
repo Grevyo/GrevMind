@@ -282,7 +282,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def send(self,code,body,kind='application/json',headers=()):
         self.send_response(code);self.send_header('Content-Type',kind);self.send_header('Cache-Control','no-store')
-        self.send_header('X-Frame-Options','DENY');self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'")
+        self.send_header('X-Frame-Options','DENY');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'")
         for key,value in headers:self.send_header(key,value)
         if getattr(self,'renew',None) and not any(key=='Set-Cookie' for key,_ in headers):self.send_header('Set-Cookie',self.session_cookie(self.renew))
         self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
@@ -365,7 +365,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self.session():return self.send(401,b'{"error":"Sign in"}')
         if self.path.startswith('/api/code/'):
             length=int(self.headers.get('Content-Length','0'))
-            if not 0<=length<=262144:return self.send(400,b'{"error":"Too big"}')
+            # Attachments (screenshots, files) may be bigger than any other request.
+            if not 0<=length<=((20<<20)+1024 if self.path.split('?')[0].endswith('/upload') else 262144):return self.send(400,b'{"error":"Too big"}')
             return self.send(*workbench('POST',self.path[9:],self.rfile.read(length)))
         if self.path=='/api/ship':
             try:return self.send(200,json.dumps(ship(self.body(4096).get('commit'))).encode())

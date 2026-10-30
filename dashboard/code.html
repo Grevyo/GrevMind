@@ -276,6 +276,17 @@ main{flex:1;display:flex;flex-direction:column;min-width:0}
 .msg.user{justify-content:flex-end}
 .msg.user .bubble{background:#141b31;border:1px solid #2a3866;border-right:3px solid var(--accent);padding:10px 15px;max-width:82%;white-space:pre-wrap;overflow-wrap:anywhere}
 .msg.user .to{font-size:11px;color:#c3cdf5;opacity:.75;margin-bottom:2px}
+/* Attachments: chips in the composer before sending, then on the message they went with. */
+.files{display:flex;flex-wrap:wrap;gap:6px;padding:4px 12px 0}.files[hidden]{display:none}
+.file{display:flex;align-items:center;gap:6px;max-width:100%;padding:3px 6px;border:1px solid var(--line2);background:#ffffff08;font-size:12px;color:var(--muted);white-space:nowrap}
+.file span{overflow:hidden;text-overflow:ellipsis;min-width:0}.file img{width:36px;height:36px;object-fit:cover;flex:none}
+.file button{background:none;border:0;color:var(--muted);cursor:pointer;padding:0 2px;font-size:14px}.file button:hover{color:var(--ink)}
+.file.busy{opacity:.6}.file.bad{border-color:var(--bad);color:var(--bad)}
+.msg.user .files{padding:6px 0 0;justify-content:flex-end;white-space:normal}.msg.user .file img{width:auto;height:auto;max-width:min(240px,100%);max-height:160px}
+.msg.user a.file{text-decoration:none;flex-direction:column;align-items:flex-end}
+#attach{background:none;border:1px solid var(--line);color:var(--muted);cursor:pointer;width:34px;height:34px;display:grid;place-items:center;padding:0}
+#attach:hover{color:var(--ink);background:#ffffff0c}#attach svg{width:17px;height:17px}
+.composer.drop{border-color:#5b7cff;box-shadow:0 0 0 4px #4f7cff22}
 .av{width:30px;height:30px;flex:none;border-radius:10px;display:grid;place-items:center;font-weight:700;font-size:14px;color:#fff;margin-top:2px}
 .av.codex{background:linear-gradient(135deg,#10b981,#047857)}.av.claude{background:linear-gradient(135deg,#f0946c,#c2410c)}.av.local{background:linear-gradient(135deg,#a56bff,#5b5cff)}.av.grevmind{background:var(--grad)}.av.grevmind-cloud{background:linear-gradient(135deg,#38bdf8,#5b5cff)}
 .body{flex:1;min-width:0;overflow-wrap:anywhere}
@@ -390,7 +401,10 @@ dialog label{font-size:13px;color:var(--muted);display:grid;gap:4px}
   <form id="form" hidden>
     <div class="composer">
       <textarea id="box" rows="1" spellcheck="true" autocorrect="on" autocapitalize="sentences" placeholder="Tell the team what to build"></textarea>
+      <div class="files" id="files" hidden></div>
       <div class="tools">
+        <button type="button" id="attach" title="Attach files or screenshots (you can also paste or drop them)" aria-label="Attach files or screenshots"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5 12.5 20a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6L15 7"/></svg></button>
+        <input type="file" id="pick" multiple hidden>
         <div class="seg" id="agentSeg"></div>
         <select id="model" aria-label="Model"></select>
         <select id="effort" aria-label="Effort"></select>
@@ -432,7 +446,7 @@ const SEND='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-wi
 const STOP='<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
 const COLORS={codex:'var(--codex)',claude:'var(--claude)',local:'var(--local)',grevmind:'var(--grevmind)','grevmind-cloud':'var(--cloud)'};
 const plans={};let stepNow=null;
-let team=[],current=null,last=0,running=null,poll=0,agent=get('agent')||'grevmind',lastBlock=null;
+let pending=[],team=[],current=null,last=0,running=null,poll=0,agent=get('agent')||'grevmind',lastBlock=null;
 function get(k){try{return localStorage.getItem('gm-code-'+k)}catch(e){return null}}
 function set(k,v){try{localStorage.setItem('gm-code-'+k,v)}catch(e){}}
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
@@ -478,7 +492,7 @@ async function projects(){
     folder:async(id,data)=>{try{const made=await post('/folders'+(id?'/'+id:''),data);projects();return made}catch(e){alert(e.message)}}});
   loadWorkers()}
 async function open(slug){
-  current=slug;last=0;poll++;lastBlock=null;stepNow=null;for(const k in plans)delete plans[k];history.replaceState(null,'','/code#'+slug);$('side').classList.remove('open');
+  current=slug;last=0;poll++;lastBlock=null;stepNow=null;for(const k in plans)delete plans[k];pending=[];drawFiles();history.replaceState(null,'','/code#'+slug);$('side').classList.remove('open');
   const r=await api('/projects/'+slug);if(!r.ok){current=null;welcome();projects();return}
   const p=await r.json();$('title').textContent=p.name;$('top').hidden=false;$('form').hidden=false;$('notes').hidden=false;
   $('brief').value=p.brief;$('handoff').textContent=p.handoff;$('briefStatus').textContent='';
@@ -508,11 +522,11 @@ function show(e){const wrap=$('msgs');const who=member(e.agent);
   if(e.type==='plan_status'){const card=plans[e.plan];if(card)card.update(e.status,e.text);
     else wrap.append(el('div','sys','Plan '+e.status+': '+e.text));return}
   if(e.type==='user'&&e.cloud){const m=el('div','msg user');const b=el('div','bubble');
-    b.append(el('div','to','to GrevMind Cloud'),document.createTextNode(e.text));m.append(b);wrap.append(m);return}
+    b.append(el('div','to','to GrevMind Cloud'),document.createTextNode(e.text),sentFiles(e));m.append(b);wrap.append(m);return}
   if(e.type==='user'){const m=el('div','msg user');const b=el('div','bubble');
     const used=who.models.find(x=>x.id===(e.model||''));const model=e.model?(used||{name:e.model}).name:'';
     const effort=e.effort?((used&&used.efforts.find(x=>x.id===e.effort))||{name:e.effort}).name:'';
-    b.append(el('div','to','to '+who.name+(model?' · '+model:'')+(effort?' · '+effort:'')),document.createTextNode(e.text));m.append(b);wrap.append(m);return}
+    b.append(el('div','to','to '+who.name+(model?' · '+model:'')+(effort?' · '+effort:'')),document.createTextNode(e.text),sentFiles(e));m.append(b);wrap.append(m);return}
   if(e.type==='text'){const m=el('div','msg');const body=el('div','body');const name=el('div','who',who.name);name.style.color=COLORS[e.agent];
     body.append(name,markdown(e.text.replace(/^\s*(?:[-*]\s*)?\**option\**\s*:.*$/gim,'').trim()));m.append(avatar(e.agent),body);wrap.append(m);return}
   if(e.type==='tool'){
@@ -605,12 +619,48 @@ function efforts(){const a=member(agent);const m=a.models.find(x=>x.id===$('mode
   const saved=get(agent+'-effort');if(saved&&m.efforts.some(e=>e.id===saved))box.value=saved;box.hidden=!m.efforts.length;ready()}
 $('model').onchange=()=>{set(agent+'-model',$('model').value);efforts()};
 $('effort').onchange=()=>set(agent+'-effort',$('effort').value);
-function ready(){$('go').disabled=!running&&(!$('box').value.trim()||!member(agent).ready)}
+function ready(){$('go').disabled=!running&&(!$('box').value.trim()||!member(agent).ready||pending.some(f=>!f.path))}
+
+// Attachments: each file uploads as soon as it is added, so sending only names them.
+function fileName(path){return path.split('/').pop().replace(/^\d{8}-\d{6}-[0-9a-f]{6}-/,'')}
+function isImage(name){return /\.(png|jpe?g|gif|webp)$/i.test(name)}
+function fileUrl(path){return '/api/code/projects/'+current+'/upload?path='+encodeURIComponent(path)}
+function sentFiles(e){const box=el('div','files');if(!e.files||!e.files.length)return box;
+  e.files.forEach(path=>{const name=fileName(path);
+    if(isImage(name)){const a=el('a','file');a.href=fileUrl(path);a.target='_blank';a.rel='noopener';
+      const img=el('img');img.src=a.href;img.alt=name;img.loading='lazy';a.append(img,el('span',null,name));box.append(a)}
+    else box.append(el('span','file',name))});return box}
+function drawFiles(){const box=$('files');box.textContent='';box.hidden=!pending.length;
+  pending.forEach(f=>{const chip=el('div','file'+(f.path?'':f.error?' bad':' busy'));
+    // The page's security policy only allows its own addresses, so the preview is the uploaded copy.
+    if(f.path&&isImage(f.name)){const img=el('img');img.src=fileUrl(f.path);img.alt='';chip.append(img)}
+    chip.append(el('span',null,f.error?f.name+': '+f.error:f.name+(f.path?'':' · uploading…')));
+    const x=el('button',null,'×');x.type='button';x.setAttribute('aria-label','Remove '+f.name);x.onclick=()=>{pending=pending.filter(p=>p!==f);drawFiles()};
+    chip.append(x);box.append(chip)});ready()}
+async function addFiles(list){
+  if(!current)return;
+  for(const file of list){
+    if(pending.length>=8){alert('Attach up to 8 files');break}
+    const name=file.name&&file.name!=='image.png'?file.name:'screenshot-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.png';
+    const f={name};pending.push(f);drawFiles();
+    if(file.size>20*1024*1024){f.error='over 20 MB';drawFiles();continue}
+    try{const r=await api('/projects/'+current+'/upload?name='+encodeURIComponent(name),{method:'POST',body:file});const body=await r.json().catch(()=>({}));
+      if(!r.ok)throw new Error(body.error||'upload failed');f.path=body.path}
+    catch(e){f.error=e.message}
+    drawFiles()}}
+$('attach').onclick=()=>$('pick').click();
+$('pick').onchange=()=>{addFiles([...$('pick').files]);$('pick').value=''};
+$('box').addEventListener('paste',e=>{const files=[...(e.clipboardData?.files||[])];if(files.length){e.preventDefault();addFiles(files)}});
+const composer=document.querySelector('#form .composer');
+composer.addEventListener('dragover',e=>{if([...e.dataTransfer.types].includes('Files')){e.preventDefault();composer.classList.add('drop')}});
+composer.addEventListener('dragleave',()=>composer.classList.remove('drop'));
+composer.addEventListener('drop',e=>{composer.classList.remove('drop');if(e.dataTransfer.files.length){e.preventDefault();addFiles([...e.dataTransfer.files])}});
 function grow(){const b=$('box');b.style.height='auto';b.style.height=Math.min(b.scrollHeight,window.innerHeight*0.4)+'px';ready()}
 $('form').onsubmit=async e=>{e.preventDefault();if(!current)return;
   if(running){try{await post('/projects/'+current+'/stop')}catch(error){alert(error.message)}return}
   const text=$('box').value.trim();if(!text)return;$('go').disabled=true;
-  try{await post('/projects/'+current+'/run',{agent,model:$('model').value,effort:$('effort').value,message:text});GM.sound('send');$('box').value='';grow()}
+  const files=pending.filter(f=>f.path).map(f=>f.path);
+  try{await post('/projects/'+current+'/run',{agent,model:$('model').value,effort:$('effort').value,message:text,files});GM.sound('send');$('box').value='';pending=[];drawFiles();grow()}
   catch(error){alert(error.message);ready()}};
 $('box').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('form').requestSubmit()}};
 $('box').oninput=grow;
