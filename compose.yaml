@@ -1,0 +1,223 @@
+name: grevmind-core
+services:
+  llama:
+    container_name: grevmind-main-llama
+    image: ${LLAMA_IMAGE:-grevmind-llama:b11905-cuda12}
+    restart: unless-stopped
+    user: "999:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 256
+    mem_limit: 64g
+    cpus: 6
+    runtime: nvidia
+    environment:
+      CUDA_VISIBLE_DEVICES: ${MAIN_GPU_UUID:?}
+      NVIDIA_VISIBLE_DEVICES: ${MAIN_GPU_UUID:?}
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      IDLE_SECONDS: ${IDLE_SECONDS:-900}
+      CACHE_ID: ${MODEL_CACHE_ID:-}
+      RESTORE_SLOTS: "1"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${MAIN_GPU_UUID:?}"]
+              capabilities: [gpu]
+    command: ["--model", "/models/${MODEL_FILE:?}", "--alias", "${MODEL_ALIAS:?}", "--host", "0.0.0.0", "--port", "8080", "--ctx-size", "${CONTEXT_TOKENS:-8192}", "--parallel", "${LLAMA_PARALLEL:-1}", "--threads", "${LLAMA_THREADS:-6}", "--threads-batch", "${LLAMA_THREADS_BATCH:-6}", "--poll", "0", "--n-gpu-layers", "99", "--cpu-moe", "--split-mode", "none", "--cache-type-k", "q8_0", "--cache-type-v", "f16", "--flash-attn", "off", "--cache-prompt", "--jinja", "--metrics"]
+    volumes:
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/models/gguf
+        target: /models
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/core/slot-cache
+        target: /slots
+        bind: {create_host_path: false}
+    networks: [grevmind]
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+  core:
+    container_name: grevmind-core
+    image: ${CORE_IMAGE:-grevmind-core:rework}
+    build: .
+    restart: unless-stopped
+    user: "999:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 96
+    mem_limit: 512m
+    cpus: 1
+    environment:
+      WEB_API_KEY: ${WEB_API_KEY:?Set the private web adapter key}
+      DISCORD_API_KEY: ${DISCORD_API_KEY:?Set the private Discord adapter key}
+      PRIMARY_USER_ID: ${PRIMARY_USER_ID:-}
+      CONFIG_DIR: /config
+      STATE_DIR: /state
+      PUBLIC_PEOPLE_CONFIG: /public-people.json
+      RESEARCH_ENABLED: ${RESEARCH_ENABLED:-0}
+      RESEARCH_URL: http://research:8003
+      RESEARCH_API_KEY: ${RESEARCH_API_KEY:-}
+      IDLE_MANAGED: ${IDLE_MANAGED:-0}
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    ports: ["127.0.0.1:18884:8000"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/code/rework/config
+        target: /config
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/core
+        target: /state
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/config/private
+        target: /private
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/config/discord-people.json
+        target: /public-people.json
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [grevmind]
+    depends_on: [llama]
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  discord:
+    container_name: grevmind-discord-shared
+    profiles: [discord]
+    image: grevmind-discord:shared-core
+    build: {context: ., dockerfile: adapters/Dockerfile}
+    restart: unless-stopped
+    user: "999:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 96
+    mem_limit: 512m
+    cpus: 1
+    environment:
+      CORE_URL: http://core:8000
+      DISCORD_API_KEY: ${DISCORD_API_KEY:?}
+      DISCORD_CONFIG: /run/discord.json
+      STATUS_FILE: /tmp/status.json
+    tmpfs: ["/tmp:size=1m,mode=1777"]
+    volumes:
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/config/discord-bot.json
+        target: /run/discord.json
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [grevmind]
+    depends_on: {core: {condition: service_healthy}}
+    healthcheck:
+      test: [CMD, python, -c, "import json,time; d=json.load(open('/tmp/status.json')); assert d['ready'] and time.time()-d['at']<20"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+  speech:
+    container_name: grevmind-speech
+    profiles: [voice]
+    image: grevmind-speech:measured
+    build: {context: ., dockerfile: speech/Dockerfile}
+    restart: unless-stopped
+    user: "999:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 96
+    mem_limit: 6g
+    cpus: 2
+    environment:
+      DISCORD_API_KEY: ${DISCORD_API_KEY:?}
+      SPEECH_CONFIG: /config/speech.json
+      SPEECH_MODELS: /models
+      TTS_API_KEY: ${PIPER_API_KEY:-}
+      PIPER_API_KEY: ${PIPER_API_KEY:-}
+      PIPER_FALLBACK_URL: http://grevmind-voice-api:8000/v1/audio/speech
+      HF_HUB_OFFLINE: "1"
+      HF_HOME: /models/huggingface
+      XDG_CACHE_HOME: /tmp/cache
+    tmpfs: ["/tmp:size=128m,mode=1777"]
+    volumes:
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/code/rework/config/speech.json
+        target: /config/speech.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/models/speech
+        target: /models
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/memory/cache/whisper/models
+        target: /legacy-whisper
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [grevmind]
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  voice:
+    container_name: grevmind-discord-voice
+    profiles: [voice]
+    image: grevmind-voice:shared-core
+    build: {context: ., dockerfile: voice/Dockerfile}
+    restart: unless-stopped
+    user: "999:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 96
+    mem_limit: 512m
+    cpus: 1
+    environment:
+      CORE_URL: http://core:8000
+      SPEECH_URL: http://speech:8001
+      DISCORD_API_KEY: ${DISCORD_API_KEY:?}
+      DISCORD_CONFIG: /run/discord.json
+    volumes:
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/config/discord-bot.json
+        target: /run/discord.json
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [grevmind]
+    depends_on:
+      core: {condition: service_healthy}
+      speech: {condition: service_healthy}
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+networks:
+  grevmind:
+    external: true
+    name: grevmind_default

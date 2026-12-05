@@ -1,0 +1,12 @@
+{
+  "selected": true,
+  "stt_model": "base.en",
+  "stt_device": "cpu",
+  "stt_compute_type": "int8",
+  "stt_threads": 2,
+  "stt_hotwords": "GrevMind",
+  "tts_voice": "bm_lewis",
+  "tts_threads": 2,
+  "note": "Measured existing Base English cache: nine VCTK samples, zero normalised word errors, 0.737\u20130.828 seconds on CPU int8/two threads. Lewis chosen by user. F5 CPU comparison completed: 370.654 seconds for 9.344 seconds of audio. Live Discord voice acceptance remains pending.",
+  "stt_path": "/legacy-whisper/models--Systran--faster-whisper-base.en/snapshots/3d3d5dee26484f91867d81cb899cfcf72b96be6c"
+}

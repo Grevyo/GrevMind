@@ -1,0 +1,11 @@
+# One GrevMind, separate delivery profiles
+
+The immutable Discord account IDs, shared SOUL and approved style examples remain the identity. WebUI supplies only that account's private web history/profile. Discord uses the public Discord transcript; no web profile enters it.
+
+`config/surfaces.json` independently chooses the local model URL/name, reply/context budgets, thinking support and research availability for `web`, `discord-text` and `discord-voice`. Only server-authenticated adapter identity selects the profile. A chat message cannot change these settings. Per-request settings are local variables, so concurrent requests cannot change another profile's model or tools. Separate model names alone do not load weights: each URL must point at the intended prepared local runtime, with matching context capacity.
+
+Initial profiles retain tested Gemma 4 26B-A4B on all surfaces. WebUI keeps research and its existing reply limits. Discord text retains research with smaller reply reservations. Following the latest brief, Discord voice also retains research and uses a smaller reply reservation; it shares the public group history and participant identity rules. This establishes independent configuration, not a claim that separate weights or inference processes are already running. Choosing and verifying distinct models is outstanding; no new model download, coder benchmark or live model switch is part of this repair.
+
+The summary repair serializes old messages as an explicitly labelled transcript inside a new user request. Previously they were passed as the live conversation, sometimes ending on an assistant answer; the real model returned an empty summary and the application stopped. The stored transcript is retained. Prompt fitting includes native tool-schema tokens before generation.
+
+`sudo python3 /media/SSD-SanDisk/GrevMind/code/rework/tools/update_core_profiles.py --apply` backs up, verifies candidate image contents, privately replays the existing Discord transcript for text and voice in temporary state, and switches only core if both succeed. It saves replies privately for review; no Discord message or audio is sent. A deployment failure restores the previous image. It does not change authentication, model weights, WebUI connections, search/research services or Discord/voice gateways.

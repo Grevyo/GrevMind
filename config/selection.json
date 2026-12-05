@@ -1,0 +1,15 @@
+{
+  "id": "gemma4-26b",
+  "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
+  "revision": "c099eb48e663fd284577b04978a94ffccb261841",
+  "file": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+  "thinking": true,
+  "metrics": {
+    "median_tokens_per_second": 12.822991426350654,
+    "worst_warm_first_content_seconds": 3.395093609000469
+  },
+  "accepted_warm_first_content_seconds": 3.5,
+  "quality_reviewed": true,
+  "quality_scope": "Conversation replay reviewed; coding iterator edge case and live voice acceptance remain open",
+  "latency_approval": "User accepted approximately 3.3-second warm starts on 27 October 2026"
+}

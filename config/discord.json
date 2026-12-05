@@ -1,0 +1,10 @@
+{
+  "application_id": "1564251766491582555",
+  "guild_id": "671066245692391434",
+  "text_channel_id": "1564254849824981082",
+  "participation": {
+    "opportunistic_text": true,
+    "interjection_cooldown_seconds": 20,
+    "minimum_words": 2
+  }
+}

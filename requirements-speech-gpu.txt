@@ -1,0 +1,4 @@
+# Optional compatibility probe only. The measured production profile uses CPU.
+-r requirements-speech.txt
+nvidia-cudnn-cu12==9.1.0.70
+nvidia-cublas-cu12==12.4.5.8

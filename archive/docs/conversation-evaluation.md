@@ -1,0 +1,9 @@
+# Conversational candidate evaluation
+
+Eight synthetic scenarios cover greeting, contextual roasting, speaker identity, callbacks, sarcasm, serious conversation, unknown personal facts, and coding handoff. Run tools/evaluate-conversation.py to save a private JSON report. The reports contain synthetic dialogue only and no Discord credentials. Model outputs require human review; valid JSON or correct routing is not a humour or factual-quality score.
+
+The CPU Qwen2.5 1.5B baseline guessed an unstated favourite film and gave unjustified reassurance about an ill parent. Candidate prompts improved honest uncertainty and tone, but humour and contextual fidelity remained inconsistent. An initial few-shot candidate leaked its fictitious example people into normal chat and was rejected; the refined candidate contains no invented conversation turns.
+
+With user approval, Qwen2.5 3B already resident in the separate Ollama GPU service was tested. Refined synthetic cases returned mostly 1–2 second replies, correctly distinguished the supplied speaker and third-party identity, admitted an unknown favourite film, and avoided the baseline's reassurance claim. Roasts remained clunky, and a callback added an unsupported intention; this is an incremental candidate, not a finished personality. The service was not reconfigured or its saved files modified by the evaluation.
+
+The optional switch is staged, not activated: run sudo python3 tools/update-discord-chat.py --personality-gpu on ZimaOS. It changes only the Discord deployment, uses the host's existing published Ollama service, and shares its inference capacity. It strips CPU/context-allocation options from those main-model requests, labels the actual selected model, runs container-local probes before replacement, and retains rollback configuration. CPU web-chat configuration is unchanged. The GPU service may still have cold loads or contention outside these synthetic tests.

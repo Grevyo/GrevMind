@@ -1,0 +1,8 @@
+# Optional benchmark environment; it is not imported by the core chat service.
+faster-whisper==1.2.1
+av==16.1.0
+ctranslate2==4.6.2
+kokoro-onnx==0.5.0
+onnxruntime==1.31.1
+soundfile==0.13.1
+numpy==2.2.6

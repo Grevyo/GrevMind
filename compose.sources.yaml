@@ -1,0 +1,28 @@
+# Candidate broker has its own DNS name. It cannot serve live requests before promotion.
+services:
+  core:
+    image: grevmind-core:sources-candidate
+  research-candidate:
+    container_name: grevmind-research-sources-candidate
+    image: grevmind-research:sources-candidate
+    build: {context: ., dockerfile: research/Dockerfile}
+    restart: "no"
+    user: "999:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 1
+    environment:
+      RESEARCH_API_KEY: ${RESEARCH_API_KEY:?}
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    networks: [grevmind]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health',timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}

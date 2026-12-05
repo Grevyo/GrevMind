@@ -1,0 +1,16 @@
+.env*
+!.env.example
+archive
+tests
+runtime
+models
+memory
+logs
+backups
+discord
+**/__pycache__
+**/node_modules
+config/*private*
+config/discord-bot.json
+config/discord-people.json
+config/web-profile.md

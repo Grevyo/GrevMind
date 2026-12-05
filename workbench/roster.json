@@ -1,0 +1,10 @@
+{
+  "codex:gpt-6-astra": {"cost": "high", "good_for": "The hardest work: architecture, tricky bugs, big refactors, anything where a wrong call is expensive."},
+  "codex:gpt-6.1-sol": {"cost": "medium", "good_for": "Everyday coding workhorse: features, fixes and tests across a few files."},
+  "codex:gpt-6.1-terra": {"cost": "medium", "good_for": "Built for Codex agent work: long multi-step coding tasks, running commands and tests, repo-wide changes."},
+  "codex:gpt-6-luna": {"cost": "low", "good_for": "Fast and cheap: small edits, renames, copy and style tweaks, simple scripts, quick questions about the code."},
+  "claude:opus": {"cost": "high", "good_for": "Deep reasoning and careful review: design decisions, subtle bugs, explaining or untangling complex code."},
+  "claude:sonnet": {"cost": "medium", "good_for": "Balanced all-rounder: solid features, fixes and reviews."},
+  "claude:haiku": {"cost": "low", "good_for": "Very fast and cheap: tiny edits, summaries, simple checks."},
+  "local:grevmind/coder": {"cost": "free", "good_for": "Free and never runs out, but slow: boilerplate, tests and simple self-contained code when speed doesn't matter."}
+}

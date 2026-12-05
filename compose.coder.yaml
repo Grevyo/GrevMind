@@ -1,0 +1,44 @@
+services:
+  core:
+    environment:
+      CODER_URL: http://coder:8080
+  # Local coding model on the spare GPU (K2200): attention/KV on the GPU, experts in RAM.
+  # Idle-managed like the main model: loads on the first /code or ask_coder call, sleeps after CODER_IDLE_SECONDS.
+  coder:
+    container_name: grevmind-coder
+    image: ${LLAMA_IMAGE:?}
+    restart: unless-stopped
+    user: "999:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 256
+    mem_limit: 100g
+    cpus: 6
+    runtime: nvidia
+    environment:
+      CUDA_VISIBLE_DEVICES: ${CODER_GPU_UUID:?}
+      NVIDIA_VISIBLE_DEVICES: ${CODER_GPU_UUID:?}
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      IDLE_SECONDS: ${CODER_IDLE_SECONDS:-900}
+      LOAD_SECONDS: "600"
+      RESTORE_SLOTS: "0"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${CODER_GPU_UUID:?}"]
+              capabilities: [gpu]
+    command: ["--model", "/models/${CODER_MODEL_FILE:?}", "--alias", "coder", "--host", "0.0.0.0", "--port", "8080", "--ctx-size", "${CODER_CONTEXT_TOKENS:-32768}", "--parallel", "1", "--threads", "${CODER_THREADS:-4}", "--threads-batch", "${CODER_THREADS:-4}", "--poll", "0", "--n-gpu-layers", "99", "--cpu-moe", "--split-mode", "none", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--flash-attn", "on", "--jinja", "--metrics"]
+    tmpfs: ["/slots:size=16m,uid=999,gid=1000,mode=0700"]
+    volumes:
+      - type: bind
+        source: ${GREVMIND_ROOT:?}/models/gguf
+        target: /models
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [grevmind]
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}

@@ -1,0 +1,176 @@
+name: grevmind-dashboard
+services:
+  dashboard:
+    container_name: grevmind-dashboard
+    image: docker.io/library/python@sha256:83f339c1be6340ae1096010fdccf6552ac932d8f410d45d206014916bdf37e48
+    command: ["python", "-B", "/app/dashboard/server.py"]
+    restart: unless-stopped
+    user: "999:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 32
+    mem_limit: 128m
+    cpus: 0.5
+    runtime: nvidia
+    environment:
+      DASHBOARD_KEY_FILE: /run/dashboard.key
+      STATE_DIR: /state
+      WORKBENCH_URL: http://workbench:8095
+      WORKBENCH_TOKEN_FILE: /run/workbench.token
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: utility
+      # Which card does what, so the status page can say what each one is running.
+      MAIN_GPU_UUID: GPU-1068090e-eccc-46cb-3923-4a81804be3b9
+      CODER_GPU_UUID: ""
+    ports:
+      - target: 8090
+        published: "8899"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: /DATA/AppData/GrevMind-Dashboard/dashboard
+        target: /app/dashboard
+        read_only: true
+      - type: bind
+        source: /media/SSD-SanDisk/GrevMind/core
+        target: /state
+        read_only: true
+      - type: bind
+        source: /media/SSD-SanDisk/GrevMind/config/dashboard.key
+        target: /run/dashboard.key
+        read_only: true
+      # Blind chat test: replies in, ratings out.
+      - type: bind
+        source: /media/SSD-SanDisk/GrevMind/benchmarks/chat
+        target: /blind
+      # Private chat: saved conversations, and the web adapter key it uses to reach the core.
+      # Benchmark logs, read-only: a log still being written means that benchmark is running.
+      - type: bind
+        source: /media/SSD-SanDisk/GrevMind/benchmarks
+        target: /benchmarks
+        read_only: true
+      - type: bind
+        source: /media/SSD-SanDisk/GrevMind/dashboard-data
+        target: /data
+      - type: bind
+        source: /media/SSD-SanDisk/GrevMind/config/dashboard-chat.json
+        target: /run/chat.json
+        read_only: true
+      - type: bind
+        source: /media/SSD-SanDisk/GrevMind/config/workbench.token
+        target: /run/workbench.token
+        read_only: true
+      # Ship it: the dashboard asks for a checkpoint here; the shipper puts it live.
+      - type: bind
+        source: /media/SSD-SanDisk/GrevMind/ship
+        target: /ship
+    networks: [grevmind]
+    labels:
+      casaos.name: GrevMind
+      casaos.description: Chat with GrevMind, code with your agent team, and see what it is doing
+      casaos.icon: http://192.168.1.2:8899/icon.png
+      casaos.webui: http://192.168.1.2:8899/
+      casaos.scheme: http
+      casaos.port: "8899"
+      casaos.index: /chat
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: local
+      options: {max-size: 5m, max-file: "2"}
+  # Code side: Codex, Claude Code and the local coder take turns on projects in
+  # /work. The container is their sandbox: they see only the workspaces, their
+  # own sign-ins and the tools, never GrevMind's config, .env or Discord.
+  workbench:
+    container_name: grevmind-workbench
+    image: docker.io/library/python@sha256:aa3a056c21861a1f0ca5b3ec83e026b97c7a4c16797c6a1e37fdb6561c86f0a6
+    command: ["python", "-B", "/app/workbench/server.py"]
+    restart: unless-stopped
+    user: "999:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 1024
+    mem_limit: 8g
+    cpus: 6
+    tmpfs: ["/tmp:exec,size=4g,mode=1777"]
+    environment:
+      HOME: /home/agent
+      PATH: /opt/tools/bin:/opt/node/bin:/usr/local/bin:/usr/bin:/bin
+      AGENT_BIN: /opt/tools/bin
+      WORK_DIR: /work
+      WORKBENCH_TOKEN_FILE: /run/workbench.token
+      CODER_URL: http://coder:8080
+      TMPDIR: /tmp
+    volumes:
+      - {type: bind, source: /DATA/AppData/GrevMind-Dashboard/workbench, target: /app/workbench, read_only: true}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/runtime/node-v24.21.0, target: /opt/node, read_only: true}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/workbench/tools, target: /opt/tools, read_only: true}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/workbench/home, target: /home/agent}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/workspaces, target: /work}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/workbench/passwd, target: /etc/passwd, read_only: true}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/workbench/group, target: /etc/group, read_only: true}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/config/workbench.token, target: /run/workbench.token, read_only: true}
+    networks: [grevmind]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8095/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: local
+      options: {max-size: 5m, max-file: "2"}
+  # Ship it: copies a checkpoint you approved from the GrevMind project into the live code
+  # folders, then checks both servers came back (and puts the old code back if not).
+  # The agents' sandbox can't reach /ship, so only you can ship.
+  shipper:
+    container_name: grevmind-shipper
+    image: docker.io/library/python@sha256:aa3a056c21861a1f0ca5b3ec83e026b97c7a4c16797c6a1e37fdb6561c86f0a6
+    command: ["python", "-B", "/app/tools/shipper.py"]
+    restart: unless-stopped
+    user: "999:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 32
+    mem_limit: 256m
+    cpus: 0.5
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    environment:
+      HOME: /tmp
+    volumes:
+      - {type: bind, source: /DATA/AppData/GrevMind-Dashboard/tools, target: /app/tools, read_only: true}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/workspaces/grevmind, target: /src, read_only: true}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/ship, target: /ship}
+      - {type: bind, source: /DATA/AppData/GrevMind-Dashboard/dashboard, target: /live/app/dashboard}
+      - {type: bind, source: /DATA/AppData/GrevMind-Dashboard/workbench, target: /live/app/workbench}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/code/rework/dashboard, target: /live/mirror/dashboard}
+      - {type: bind, source: /media/SSD-SanDisk/GrevMind/code/rework/workbench, target: /live/mirror/workbench}
+    networks: [grevmind]
+    logging:
+      driver: local
+      options: {max-size: 5m, max-file: "2"}
+networks:
+  grevmind:
+    external: true
+    name: grevmind_default
+x-casaos:
+  architectures: [amd64]
+  main: dashboard
+  author: Grev
+  developer: Grev
+  category: Utilities
+  icon: http://192.168.1.2:8899/icon.png
+  title:
+    en_us: GrevMind
+  tagline:
+    en_us: Your local AI - chat, code and live status
+  description:
+    en_us: Chat with GrevMind (Auto, Deep or Coder), code with Codex, Claude and the local coder in shared projects, and see live status - model awake or asleep, both GPUs, services, request timings, research calls and Discord activity.
+  index: /chat
+  port_map: "8899"
+  scheme: http

@@ -1,0 +1,16 @@
+use_default_settings: true
+general:
+  instance_name: GrevMind local research
+search:
+  autocomplete: ""
+  default_lang: en-GB
+  formats: [json]
+server:
+  limiter: false
+  public_instance: false
+  image_proxy: false
+outgoing:
+  request_timeout: 5.0
+  max_request_timeout: 8.0
+ui:
+  static_use_hash: true
