@@ -73,6 +73,15 @@ class HubCase(unittest.TestCase):
                          redact({"adminPin": "1234", "a": [{"token": "x"}], "text": "the password is hunter2"}))
         self.store.begin("d", "the wifi password is hunter2"); self.assertNotIn("hunter2", json.dumps(self.store.rows("SELECT * FROM requests")))
 
+    def test_token_counts_are_not_secrets(self):
+        self.assertEqual({"prompt_tokens": 9, "tokens_per_second": 2, "token": "[hidden]"}, redact({"prompt_tokens": 9, "tokens_per_second": 2, "token": "abc"}))
+
+    def test_backups_are_whole_and_only_the_newest_kept(self):
+        self.store.set("x", 1); folder = str(Path(self.dir.name, "b")); name = self.store.backup(folder)
+        copy = Store(str(Path(folder, name))); self.assertEqual(1, copy.setting("x")); copy.db.close()
+        for i in range(3): Path(folder, f"grevmind-2020010{i + 1}-000000.sqlite").write_bytes(b"")
+        self.store.backup(folder, keep=2); self.assertEqual(2, len(Store.backups(folder)))
+
     def test_old_history_goes_when_it_should(self):
         rid, _ = self.store.begin("d", "old"); self.store.run("UPDATE requests SET at=?", time.time() - 91 * 86400)
         self.assertEqual(1, self.store.tidy())

@@ -1,5 +1,5 @@
 """Everything GrevMind keeps: requests and what happened in each, devices, memories and settings. One SQLite file."""
-import hashlib, json, re, secrets, sqlite3, threading, time
+import hashlib, json, os, re, secrets, sqlite3, threading, time
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, at REAL NOT NULL, device TEXT NOT NULL, member TEXT, text TEXT NOT NULL, status TEXT NOT NULL,
@@ -20,7 +20,7 @@ DEFAULTS = {"retention_days": 90, "keep_words": True, "model_timeout": 110, "tab
             "routes": {"default": "main"}, "models": {}}
 PERMISSIONS = ("read", "write", "research", "memory")
 
-SECRET_KEY = re.compile(r"(?i)pass(word|code)?|secret|token|api_?key|authorization|\bpin\b|adminpin|voice$|embedding")
+SECRET_KEY = re.compile(r"(?i)pass(word|code)?|secret|token(?!s)|api_?key|authorization|\bpin\b|adminpin|voice$|embedding")
 SECRET_TEXT = re.compile(r"(?i)(\b(?:password|passcode|pin|api key|token)\s*(?:is|:|=)\s*)(\S+)|(bearer\s+)(\S+)")
 
 
@@ -82,9 +82,9 @@ class Store:
             self.db.execute("INSERT INTO events(request_id,at,kind,data) VALUES(?,?,?,?)", (rid, time.time(), kind, json.dumps(redact(data), ensure_ascii=False)))
         with self.changed: self.changed.notify_all()
 
-    def finish(self, rid, status, route, summary, result):
+    def finish(self, rid, status, route, summary, result, ms=None):
         began = self.row("SELECT at FROM requests WHERE id=?", rid)["at"]
-        ms = int((time.time() - began) * 1000)
+        ms = int((time.time() - began) * 1000) if ms is None else ms
         kept = redact(summary or "") if self.setting("keep_words") else ""
         self.run("UPDATE requests SET status=?,route=?,summary=?,ms=?,result=? WHERE id=?", status, route, kept, ms, json.dumps(redact(result), ensure_ascii=False), rid)
         self.event(rid, "finished", {"status": status, "route": route, "ms": ms})
@@ -98,6 +98,23 @@ class Store:
         self.run("DELETE FROM events WHERE at<?", before)
         self.run("DELETE FROM memories WHERE expires IS NOT NULL AND expires<?", time.time())
         return self.run("DELETE FROM requests WHERE at<?", before)
+
+    def backup(self, folder, keep=7):
+        """A whole, consistent copy, made while everything carries on. The newest few are kept."""
+        os.makedirs(folder, exist_ok=True)
+        name = time.strftime("grevmind-%Y%m%d-%H%M%S.sqlite", time.gmtime()); path = os.path.join(folder, name)
+        copy = sqlite3.connect(path)
+        with self.lock: self.db.backup(copy)
+        good = copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"; copy.close()
+        if not good: os.remove(path); raise OSError("The backup didn't check out, so it wasn't kept.")
+        for old in self.backups(folder)[keep:]: os.remove(os.path.join(folder, old["name"]))
+        return name
+
+    @staticmethod
+    def backups(folder):
+        try: names = sorted((n for n in os.listdir(folder) if re.fullmatch(r"grevmind-\d{8}-\d{6}\.sqlite", n)), reverse=True)
+        except OSError: return []
+        return [{"name": n, "size": os.path.getsize(os.path.join(folder, n)), "at": os.path.getmtime(os.path.join(folder, n))} for n in names]
 
     # ---- devices
     def add_device(self, did, name, kind, permissions, key=None):

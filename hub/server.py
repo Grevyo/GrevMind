@@ -1,5 +1,5 @@
 """GrevMind's two doors: the devices' API (with the models behind it, on the address Grev Home already uses) and the Control Centre, on its own port."""
-import hashlib, hmac, http.client, json, mimetypes, os, pathlib, re, secrets, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
+import hashlib, hmac, http.client, json, mimetypes, os, pathlib, re, secrets, shutil, socket, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .pipeline import Pipeline, Unavailable, answer
 from .store import FAMILY, PERMISSIONS, Store
@@ -61,8 +61,10 @@ class Hub:
 
     def housekeeping(self):
         while True:
-            try: self.store.tidy()
-            except Exception as e: print("tidy failed:", e, flush=True)
+            try:
+                self.store.tidy()
+                if (folder := self.config.get("backups")) and not any(time.time() - b["at"] < 86400 for b in self.store.backups(folder)): self.store.backup(folder)
+            except Exception as e: print("housekeeping failed:", e, flush=True)
             time.sleep(3600)
 
     # ---- a model call from Grev Home, recorded against the request it's for
@@ -86,9 +88,11 @@ class Hub:
         body = json.loads(raw)
         if not isinstance(body, dict): raise ValueError("Expected an object")
         rid, own = self.request_for(device, body, handler.headers.get("X-GrevMind-Request"))
-        name, model = self.models.route(handler.headers.get("X-GrevMind-Task", "default"))
+        chosen = self.pipeline.models.get(rid)
+        name, model = (chosen, self.config["models"][chosen]) if chosen in self.config["models"] else self.models.route(handler.headers.get("X-GrevMind-Task", "default"))
         timeout, stream = self.store.setting("model_timeout"), bool(body.get("stream"))
-        sent = json.dumps(body | {"model": model.get("model", body.get("model"))}).encode()
+        fit = lambda m: json.dumps(m.get("options", {}) | body | {"model": m.get("model", body.get("model"))}).encode()
+        sent = fit(model)
         self.store.event(rid, "model_started", {"model": name, "tools_offered": len(body.get("tools") or []), "messages": len(body.get("messages") or [])})
         began, conn = time.time(), None
         try:
@@ -101,7 +105,7 @@ class Hub:
                 if not other or isinstance(e, TimeoutError): raise
                 name, model = other
                 self.store.event(rid, "model_started", {"model": name, "fallback": True})
-                conn, reply = self.models.open(model, "POST", "/v1/chat/completions", json.dumps(body | {"model": model.get("model", body.get("model"))}).encode(), timeout)
+                conn, reply = self.models.open(model, "POST", "/v1/chat/completions", fit(model), timeout)
             if stream and reply.status == 200: return self.stream(handler, reply, rid, name, began, own)
             data = reply.read()
         except (OSError, http.client.HTTPException) as e:
@@ -152,8 +156,7 @@ class Hub:
         for a in (b.get("actions") or [])[:20]: self.store.event(rid, "tool", a)
         status = b.get("status") if b.get("status") in ("done", "failed", "needs_answer", "refused") else "done"
         result = answer(rid, status, str(b.get("reply") or "")[:2000], route="model" if b.get("source") in ("agent", "error") else "no model", changes=(b.get("changes") or [])[:50], actions=(b.get("actions") or [])[:20], sources=(b.get("sources") or [])[:10])
-        self.store.finish(rid, status, result["route"], result["summary"], result)
-        if isinstance(b.get("ms"), int): self.store.run("UPDATE requests SET ms=? WHERE id=?", b["ms"], rid)
+        self.store.finish(rid, status, result["route"], result["summary"], result, b["ms"] if isinstance(b.get("ms"), int) else None)
         return rid
 
     def mcp(self, device, m):
@@ -212,7 +215,38 @@ class Hub:
                 "models": [{"name": n, "model": m.get("label") or m.get("model"), "where": m.get("where"), "running": health.get(n)} for n, m in self.config["models"].items()],
                 "routing": s.setting("routes"), "tablet": {"online": t.online, "seen": t.seen or None, "about": t.about},
                 "errors": s.rows("SELECT id,at,device,text,summary,status FROM requests WHERE status IN ('failed','unavailable','interrupted') ORDER BY at DESC LIMIT 8"),
-                "active": s.rows("SELECT id,at,device,text FROM requests WHERE status='working' ORDER BY at"), "machine": machine(), "devices": self.devices()}
+                "active": s.rows("SELECT id,at,device,text FROM requests WHERE status='working' ORDER BY at"), "machine": machine(), "devices": self.devices(), "services": self.reachable(), "hours": self.hours()}
+
+    def reachable(self):
+        """The services around GrevMind, and whether the internet is there."""
+        def check(name, host, port, out):
+            try: socket.create_connection((host, port), 2).close(); out[name] = True
+            except OSError: out[name] = False
+        out, jobs = {}, []
+        for name, where in (self.config.get("services") or {}).items():
+            host, port = where.rsplit(":", 1); jobs.append(threading.Thread(target=check, args=(name, host, int(port), out))); jobs[-1].start()
+        for j in jobs: j.join()
+        return [{"name": n, "running": out[n]} for n in self.config.get("services") or {}]
+
+    def hours(self):
+        """Requests in each of the last 24 hours."""
+        now = int(time.time() // 3600); rows = self.store.rows("SELECT CAST(at/3600 AS INTEGER) h, COUNT(*) n, SUM(status IN ('failed','unavailable','interrupted')) bad FROM requests WHERE at>=? AND dry=0 GROUP BY h", (now - 23) * 3600)
+        found = {r["h"]: r for r in rows}
+        return [{"at": h * 3600, "n": found[h]["n"] if h in found else 0, "bad": found[h]["bad"] if h in found else 0} for h in range(now - 23, now + 1)]
+
+    CHECKS = [("could you get plums onto the shopping list", "add_to_list"), ("is there any milk in the house", "check_stock"), ("what have we got on the calendar tomorrow", "get_calendar"), ("start me a ten minute timer for the pasta", "set_timer"),
+              ("the dishwasher's been emptied, tick that chore off", "finish_chore"), ("pencil in a haircut for next Friday at 3pm", "add_calendar_event"), ("what can we cook from our own meals tonight", "meal_ideas"), ("we have run completely out of bread", "ran_out_of")]
+
+    def quick_check(self, name):
+        """A few rehearsed questions to one model, to see it still chooses rightly. Nothing in the house changes."""
+        def run():
+            results, me = [], {"id": "control-centre", "name": "Control Centre", "permissions": list(PERMISSIONS)}
+            for text, tool in self.CHECKS:
+                began = time.time(); r = self.pipeline.handle(me, text, dry=True, direct=True, model=name)
+                results.append({"text": text, "wanted": tool, "chose": [a["tool"] for a in r["actions"]], "ok": any(a["tool"] == tool for a in r["actions"]), "ms": int((time.time() - began) * 1000), "status": r["status"]})
+                self.store.set("check:" + name, {"at": time.time(), "running": len(results) < len(self.CHECKS), "of": len(self.CHECKS), "results": results})
+        self.store.set("check:" + name, {"at": time.time(), "running": True, "of": len(self.CHECKS), "results": []})
+        threading.Thread(target=run, daemon=True).start()
 
     def devices(self): return [d | {"permissions": json.loads(d["permissions"])} for d in self.store.rows("SELECT id,name,kind,permissions,created,last_seen,enabled FROM devices ORDER BY created")]
 
@@ -359,7 +393,10 @@ class ControlDoor(Base):
             return self.send(200, found | {"result": json.loads(found["result"] or "null"), "events": [e | {"data": json.loads(e["data"])} for e in s.rows("SELECT * FROM events WHERE request_id=? ORDER BY seq", found["id"])]})
         if what == "memories": return self.send(200, s.rows("SELECT * FROM memories WHERE replaced_by IS NULL ORDER BY updated DESC"), (("Content-Disposition", "attachment; filename=grevmind-memories.json"),) if q.get("export") else ())
         if what == "devices": return self.send(200, hub.devices())
-        if what == "models": return self.send(200, {"models": hub.overview()["models"], "routes": s.setting("routes"), "benchmarks": benchmarks(hub.config)})
+        if what == "models": 
+            up = hub.models.health()
+            return self.send(200, {"models": [{"name": n, "model": m.get("label") or m.get("model"), "where": m.get("where"), "running": up.get(n), "check": s.setting("check:" + n)} for n, m in hub.config["models"].items()], "routes": s.setting("routes"), "benchmarks": benchmarks(hub.config)})
+        if what == "backups": return self.send(200, {"backups": s.backups(hub.config["backups"]) if hub.config.get("backups") else [], "version": hub.config.get("version", "dev"), "database": s.row("SELECT COUNT(*) n FROM requests")["n"]})
         if what == "settings": return self.send(200, {k: s.setting(k) for k in ("retention_days", "keep_words", "model_timeout", "tablet_timeout", "rate_per_minute")})
         if what == "live": return self.live(s, q)
         self.send(404, {"error": "Not found"})
@@ -380,11 +417,21 @@ class ControlDoor(Base):
     def change(self, hub, what, b):
         s = hub.store
         if what == "ask":
-            device = {"id": "control-centre", "name": "Control Centre", "permissions": list(PERMISSIONS)}
+            asked = b.get("device") and s.row("SELECT * FROM devices WHERE id=?", b["device"])
+            device = {"id": asked["id"], "name": asked["name"], "permissions": json.loads(asked["permissions"])} if asked else {"id": "control-centre", "name": "Control Centre", "permissions": list(PERMISSIONS)}
             # From here everything is a rehearsal: nothing in the house changes.
-            return self.send(200, hub.pipeline.handle(device, b.get("text"), b.get("member"), dry=True))
+            return self.send(200, hub.pipeline.handle(device, b.get("text"), b.get("member"), dry=True, direct=bool(b.get("direct")), model=b.get("model") if b.get("model") in hub.config["models"] else None))
         if what == "requests/delete": return self.send(200, {"deleted": s.run("DELETE FROM events WHERE request_id=?", b["id"]) and s.run("DELETE FROM requests WHERE id=?", b["id"])})
         if what == "memories/add": return self.send(200, dict(zip(("id", "outcome"), hub.pipeline.memory.add(b.get("owner") or FAMILY, str(b.get("text") or ""), b.get("kind") or "fact", b.get("subject"), "added in the Control Centre"))))
+        if what == "memories/correct": return self.send(200, {"id": hub.pipeline.memory.correct(b["id"], str(b.get("text") or ""))})
+        if what == "models/check":
+            if b.get("model") not in hub.config["models"]: raise ValueError("Choose a model that's set up.")
+            hub.quick_check(b["model"]); return self.send(200, {"started": True})
+        if what == "backups/make":
+            if not hub.config.get("backups"): raise ValueError("Backups aren't set up.")
+            return self.send(200, {"name": s.backup(hub.config["backups"])})
+        if what == "logout":
+            hub.sessions.pop(re.search(r"grevmind=([\w-]+)", self.headers["Cookie"])[1], None); return self.send(200, {"ok": True})
         if what == "memories/forget": return self.send(200, {"forgotten": hub.pipeline.memory.forget(b["id"])})
         if what == "devices/add":
             name = str(b.get("name") or "").strip()

@@ -71,9 +71,10 @@ def answer(rid, status, summary, **more):
 class Pipeline:
     def __init__(self, store, research=None):
         self.asked = {}  # things waiting for a yes: request id -> (device, until, the exact call)
+        self.models = {}  # a model chosen for one request, to compare them
         self.store, self.memory, self.tablet, self.limiter, self.research = store, Memory(store), Tablet(), Limiter(), research
 
-    def handle(self, device, text, member=None, idem=None, history=None, dry=False):
+    def handle(self, device, text, member=None, idem=None, history=None, dry=False, direct=False, model=None):
         text = " ".join(str(text or "").split())[:2000]
         if not text: raise ValueError("Say what you'd like.")
         rid, old = self.store.begin(device["id"], text, member, idem, dry)
@@ -83,15 +84,17 @@ class Pipeline:
                 if old["status"] != "working": break
                 time.sleep(0.25); old = self.store.row("SELECT * FROM requests WHERE id=?", rid)
             return json.loads(old["result"]) if old["result"] else answer(rid, old["status"], "That request is still being worked on.")
-        try: result = self.work(rid, device, text, member, history or [], dry)
+        if model: self.models[rid] = model
+        try: result = self.work(rid, device, text, member, history or [], dry, direct)
         except Unavailable as e: result = answer(rid, "unavailable", str(e))
         except Exception as e:
             self.store.event(rid, "error", {"error": f"{type(e).__name__}: {e}"})
             result = answer(rid, "failed", "Something went wrong in GrevMind, so nothing more was done.")
+        finally: self.models.pop(rid, None)
         self.store.finish(rid, result["status"], result["route"], result["summary"], result)
         return result
 
-    def work(self, rid, device, text, member, history, dry):
+    def work(self, rid, device, text, member, history, dry, direct=False):
         may = set(device["permissions"])
         self.store.event(rid, "authorised", {"permissions": sorted(may)})
         if not self.limiter.ok(device["id"], self.store.setting("rate_per_minute")):
@@ -112,7 +115,7 @@ class Pipeline:
         remembered = self.memory.relevant(member, text) if "memory" in may else []
         if remembered: self.store.event(rid, "memories", {"used": [{"id": x["id"], "text": x["text"]} for x in remembered]})
         self.store.event(rid, "sent", {"to": "Grev Home", "read_only": "write" not in may or dry})
-        done = self.tablet.ask({"kind": "ask", "request": rid, "text": text, "member": member, "history": history[-8:], "readOnly": "write" not in may or dry, "dry": dry,
+        done = self.tablet.ask({"kind": "ask", "request": rid, "text": text, "member": member, "history": history[-8:], "readOnly": "write" not in may or dry, "dry": dry, "direct": direct,
                                 "research": "research" in may, "remembered": [x["text"] for x in remembered]}, self.store.setting("tablet_timeout"))
         return self.settle(rid, device, done)
 

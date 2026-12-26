@@ -38,6 +38,16 @@ class Memory:
         self.store.run("INSERT INTO memories VALUES(?,?,?,?,?,?,?,?,?,?,NULL,?,NULL)", mid, owner, kind, subject, text, source, confidence, int(inferred), now, now, expires)
         return mid, outcome
 
+    def correct(self, mid, text):
+        """Someone put it right: what they say now stands, as something told."""
+        old = self.store.row("SELECT * FROM memories WHERE id=? AND replaced_by IS NULL", mid)
+        if not old: raise ValueError("That memory has gone.")
+        text = " ".join(text.split())
+        if not 3 <= len(text) <= 400: raise ValueError("Write between 3 and 400 letters.")
+        if SENSITIVE.search(text): raise ValueError("Passwords, PINs and bank details aren't kept.")
+        self.store.run("UPDATE memories SET text=?, updated=?, confidence=1, inferred=0, source='corrected in the Control Centre' WHERE id=?", text, time.time(), mid)
+        return mid
+
     def visible(self, member):
         """The household's, and this person's own; never anyone else's."""
         return self.store.rows("SELECT * FROM memories WHERE replaced_by IS NULL AND (expires IS NULL OR expires>?) AND owner IN (?,?)", time.time(), FAMILY, member or FAMILY)
