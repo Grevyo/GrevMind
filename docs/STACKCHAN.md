@@ -19,6 +19,17 @@ conversations stay with Xiaozhi.
 
 **The line stays off until you turn it on.**
 
+## Where this is going: all of it at home
+
+Xiaozhi's cloud is only the starting point. The aim is for StackChan's listening, talking and chatting to run on GrevZima too, so nothing said to it
+leaves the house. None of that is built or tested. To settle first, once a real one is here:
+
+- whether the stock firmware can be pointed at a server at home, or needs different software (with a tested way back to the original);
+- where speech recognition and the voice run: the P2000 is mostly taken by the main model, and the K2200 is slow;
+- that GrevMind's own checks still apply, whichever way the words arrive.
+
+Until then, the GrevDots are the ones to use for anything private: they listen and talk on the home network alone.
+
 ## When it arrives
 
 1. Charge it. Don't turn the head or base by hand while it's on.
