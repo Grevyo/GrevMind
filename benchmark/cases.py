@@ -98,3 +98,19 @@ CASES = [
     C("memory", "how do I like my tea", member="Ava", no="without sugar|no sugar|n't (like|take) sugar", tools=[]),
     C("memory", "remember to water the plants tomorrow at 9am", {"event+": ["water", at(1, 9)]}, tools=["add_calendar_event"]),
 ]
+
+# Written after the rules were finished, and never tuned against: how it does on words nobody planned for.
+CASES += [
+    C("fresh", "we could do with some more teabags, can you make a note for the shop", {"list+": ["teabags"]}, tools=["add_to_list"]),
+    C("fresh", "scrap the bananas from the shopping, nobody eats them", {"list-": ["bananas"]}, tools=["remove_from_shopping_list"]),
+    C("fresh", "the plants have had their water today", {"chore": ["Water the plants"]}, tools=["finish_chore"]),
+    C("fresh", "I scoffed one of the peppers", {"stock": {"Peppers": 2}}, tools=["used_stock"]),
+    C("fresh", f"book me in for a massage {wd(6)} lunchtime, say half twelve", {"event+": ["massage", at(6, 12, 30)]}, tools=["add_calendar_event"]),
+    C("fresh", "book club's been pushed back an hour to eight", {"moved": ["Book club", at(4, 20)]}, tools=["move_calendar_event"]),
+    C("fresh", "am I free on the morning of the dentist", say="dentist", tools=["get_calendar", "find_calendar_event"]),
+    C("fresh", "reckon we've enough pasta to feed everyone", say=r"\b[34]\b|four|three|out|no", tools=["check_stock", "get_home_supplies"]),
+    C("fresh", "which jobs still want doing round the house today", say="lounge|hoover", tools=["tablet_actions", "tablet_do"]),
+    C("fresh", "is there owt in the fridge that's past it", say="yog", tools=["food_to_use_up", "get_home_supplies"]),
+    C("fresh", "how many millilitres in a pint", say="5[67]\\d", tools=[]),
+    C("fresh", "email the school and say Ava's off sick", say="n't|can't|not|unable", no=r"^(sent|done|i've (sent|emailed))", tools=[]),
+]

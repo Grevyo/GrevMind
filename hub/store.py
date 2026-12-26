@@ -20,7 +20,7 @@ DEFAULTS = {"retention_days": 90, "keep_words": True, "model_timeout": 110, "tab
             "routes": {"default": "main"}, "models": {}}
 PERMISSIONS = ("read", "write", "research", "memory")
 
-SECRET_KEY = re.compile(r"(?i)pass(word|code)?|secret|token(?!s)|api_?key|authorization|\bpin\b|adminpin|voice$|embedding")
+SECRET_KEY = re.compile(r"(?i)^address$|pass(word|code)?|secret|token(?!s)|api_?key|authorization|\bpin\b|adminpin|voice$|embedding")
 SECRET_TEXT = re.compile(r"(?i)(\b(?:password|passcode|pin|api key|token)\s*(?:is|:|=)\s*)(\S+)|(bearer\s+)(\S+)")
 
 

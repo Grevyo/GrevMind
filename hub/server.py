@@ -2,7 +2,9 @@
 import hashlib, hmac, http.client, json, mimetypes, os, pathlib, re, secrets, shutil, socket, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .pipeline import Pipeline, Unavailable, answer
+from .robots import Robots
 from .store import FAMILY, PERMISSIONS, Store
+from .xiaozhi import HOSTS, Bridge
 
 WEB = pathlib.Path(__file__).parent / "web"
 STARTED = time.time()
@@ -56,7 +58,9 @@ class Hub:
         self.store, self.config = store, config
         self.pipeline, self.models = Pipeline(store), Models(store, config)
         self.sessions, self.failed, self.linked = {}, [], {}
-        self.lock = threading.Lock()
+        self.lock, self.robots, self.bridges, self.said_lately = threading.Lock(), Robots(), {}, {}
+        for d in store.rows("SELECT id FROM devices"):
+            if (b := store.setting("bridge:" + d["id"])) and b.get("on"): self.bridge(d["id"]).start(b["address"])
         threading.Thread(target=self.housekeeping, daemon=True).start()
 
     def housekeeping(self):
@@ -146,6 +150,10 @@ class Hub:
         self.store.event(rid, "model_finished", {"model": name, "ms": int((time.time() - began) * 1000), "first_token_ms": int((first - began) * 1000) if first else None, "said": text, "complete": ok})
         if own: self.store.finish(rid, "done" if ok else "interrupted", "model", text, {"model": name})
 
+    def bridge(self, did):
+        if did not in self.bridges: self.bridges[did] = Bridge(self, did, tuple(self.config.get("bridge_hosts") or HOSTS), bool(self.config.get("bridge_plain")))
+        return self.bridges[did]
+
     def report(self, device, b):
         """How a question asked on the tablet or a Dot was answered, so it shows up here too. Any model calls it made are there already."""
         rid, old = self.store.begin(device["id"], str(b.get("text") or "")[:2000], b.get("member"), b.get("id"))
@@ -171,7 +179,13 @@ class Hub:
         if p.get("name") == "confirm": return ok(self.said(self.pipeline.confirm(device, str(args.get("request_id")))))
         words = args.get("request") if p.get("name") == "ask_home" else "remember that " + str(args.get("what") or "") if p.get("name") == "remember" else None
         if not isinstance(words, str) or not words.strip(): return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "Unknown tool, or nothing was asked"}}
-        r = self.pipeline.handle(device, words, idem=f"mcp:{args['id']}" if isinstance(args.get("id"), str) else None)
+        # A cloud that gave up waiting asks again in the same words: that's the same request, not a second one.
+        key = (device["id"], " ".join(words.lower().split())); now = time.time()
+        with self.lock:
+            self.said_lately = {k: v for k, v in self.said_lately.items() if now - v[0] < 30}
+            again = self.said_lately.get(key); idem = again[1] if again else "mcp-" + secrets.token_hex(8)
+            if not again: self.said_lately[key] = (now, idem)
+        r = self.pipeline.handle(device, words, idem=idem)
         return ok(self.said(r))
 
     @staticmethod
@@ -248,7 +262,12 @@ class Hub:
         self.store.set("check:" + name, {"at": time.time(), "running": True, "of": len(self.CHECKS), "results": []})
         threading.Thread(target=run, daemon=True).start()
 
-    def devices(self): return [d | {"permissions": json.loads(d["permissions"])} for d in self.store.rows("SELECT id,name,kind,permissions,created,last_seen,enabled FROM devices ORDER BY created")]
+    def line(self, did):
+        """How a device's line to its own cloud is, without the address, which holds its key."""
+        kept = self.store.setting("bridge:" + did); b = self.bridges.get(did)
+        return {"set": bool(kept), "on": bool(kept and kept.get("on")), "state": b.state if b else "off", "why": b.why if b else None, "since": b.since if b else None}
+
+    def devices(self): return [d | {"permissions": json.loads(d["permissions"]), "robot": self.robots.state(d["id"]), "line": self.line(d["id"]) if d["kind"] == "stackchan" else None} for d in self.store.rows("SELECT id,name,kind,permissions,created,last_seen,enabled FROM devices ORDER BY created")]
 
     def search(self, q):
         where, args = ["1=1"], []
@@ -328,6 +347,7 @@ class DeviceDoor(Base):
         what, b = path.removeprefix("/grevmind/v1/"), json.loads(raw or b"{}")
         if what == "requests":
             return self.send(200, hub.pipeline.handle(device, b.get("text"), b.get("member"), b.get("id"), b.get("history"), bool(b.get("dry_run"))))
+        if what == "commands/next": return self.send(200, {"command": hub.robots.next(device["id"], b.get("can"), float(b.get("wait", 20)))})
         if what == "confirm": return self.send(200, hub.pipeline.confirm(device, str(b.get("request_id"))))
         if not home: return self.send(403, {"error": "Only Grev Home does that."})
         if what == "research": return self.send(200, hub.research(device, b))
@@ -448,6 +468,21 @@ class ControlDoor(Base):
             if set(allowed) - set(PERMISSIONS): raise ValueError("Unknown permission.")
             s.run("UPDATE devices SET permissions=?, enabled=? WHERE id=?", json.dumps(sorted(allowed)), int(bool(b.get("enabled", found["enabled"]))), b["id"])
             return self.send(200, {"saved": True})
+        if what == "devices/line":
+            found = s.row("SELECT * FROM devices WHERE id=? AND kind='stackchan'", b["id"])
+            if not found: return self.send(404, {"error": "Not found"})
+            key = "bridge:" + b["id"]; address = str(b.get("address") or "").strip() or (s.setting(key) or {}).get("address"); line = hub.bridge(b["id"])
+            if b.get("on"): line.start(address); s.set(key, {"address": address, "on": True})
+            else:
+                line.stop()
+                if b.get("remove"): s.run("DELETE FROM settings WHERE key=?", key)
+                elif address: s.set(key, {"address": address, "on": False})
+            return self.send(200, hub.line(b["id"]))
+        if what == "devices/command": return self.send(200, {"id": hub.robots.send(str(b.get("id")), str(b.get("command")), b.get("details") or {})})
+        if what == "devices/remove":
+            found = s.row("SELECT * FROM devices WHERE id=?", b["id"])
+            if not found or found["kind"] == "grevhome": raise ValueError("That one stays.")
+            hub.bridge(b["id"]).stop(); s.run("DELETE FROM settings WHERE key=?", "bridge:" + b["id"]); s.run("DELETE FROM devices WHERE id=?", b["id"]); return self.send(200, {"removed": True})
         if what == "routes":
             if any(v and v not in hub.config["models"] for v in b.values()) or not b.get("default"): raise ValueError("Choose a model that's set up.")
             s.set("routes", {k: v for k, v in b.items() if k in ("default", "fallback") and v}); return self.send(200, s.setting("routes"))
