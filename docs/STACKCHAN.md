@@ -25,7 +25,7 @@ conversations stay with Xiaozhi.
 2. Install **StackChan World** on a phone and sign in with an M5Stack account.
 3. Turn StackChan on, let it test its motors, then add it in the app. Match the ID to the one on its screen. Use 2.4 GHz Wi-Fi.
 4. Check it chats by itself before going on.
-5. In the Control Centre: **Devices → Add a device**, kind **StackChan**. Start with **Look things up** only.
+5. In the Control Centre: **Devices → Add a device**, kind **StackChan**. Start with **Ask about the house** only.
 6. In StackChan World: the StackChan's settings → **MCP** → tap **Access point address** to copy it. Treat it like a password.
 7. Back in the Control Centre, on StackChan's card: paste it under **Access address**, then **Turn on**. It should say **Connected**.
 8. In the app's AI Agent settings, add this to its personality, then restart StackChan:

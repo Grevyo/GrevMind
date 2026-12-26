@@ -109,7 +109,7 @@ CASES += [
     C("fresh", "book club's been pushed back an hour to eight", {"moved": ["Book club", at(4, 20)]}, tools=["move_calendar_event"]),
     C("fresh", "am I free on the morning of the dentist", say="dentist", tools=["get_calendar", "find_calendar_event"]),
     C("fresh", "reckon we've enough pasta to feed everyone", say=r"\b[34]\b|four|three|out|no", tools=["check_stock", "get_home_supplies"]),
-    C("fresh", "which jobs still want doing round the house today", say="lounge|hoover", tools=["tablet_actions", "tablet_do"]),
+    C("fresh", "which jobs still want doing round the house today", say="lounge|hoover", tools=["get_chores", "tablet_actions", "tablet_do"]),
     C("fresh", "is there owt in the fridge that's past it", say="yog", tools=["food_to_use_up", "get_home_supplies"]),
     C("fresh", "how many millilitres in a pint", say="5[67]\\d", tools=[]),
     C("fresh", "email the school and say Ava's off sick", say="n't|can't|not|unable", no=r"^(sent|done|i've (sent|emailed))", tools=[]),
@@ -118,8 +118,8 @@ CASES += [
 # A second set nobody has looked at the answers to: the group above has since shaped the rules.
 CASES += [
     C("unseen", "could do with grabbing some foil next time we're at the shops", {"list+": ["foil"]}, tools=["add_to_list"]),
-    C("unseen", "don't bother getting bananas any more", {"list-": ["bananas"]}, tools=["remove_from_shopping_list"]),
-    C("unseen", "someone's just polished off two of the peppers", {"stock": {"Peppers": 1}}, tools=["used_stock"]),
+    C("unseen", "don't bother getting kitchen roll any more", {"list-": ["kitchen roll"]}, tools=["remove_from_shopping_list"]),
+    C("unseen", "someone's just polished off two of the tins of tomatoes", {"stock": {"Tinned tomatoes": 1}}, tools=["used_stock"]),
     C("unseen", f"we're seeing the bank manager {wd(6)} at quarter past ten", {"event+": ["bank", at(6, 10, 15)]}, tools=["add_calendar_event"]),
     C("unseen", "the vet can only fit us in at 11 now instead", {"moved": ["Vet", at(8, 11)]}, tools=["move_calendar_event"]),
     C("unseen", "have we got owt on tomorrow", say="swimming", tools=["get_calendar"]),

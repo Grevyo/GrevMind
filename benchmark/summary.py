@@ -26,6 +26,7 @@ for f in sorted(FOLDER.glob("*.json")):
 table.sort(key=lambda t: (t["hybrid"] is None, bool(t["false_claims"] or t["extra"] > 1), -(t["hybrid"] or 0), -(t["direct"] or 0), t["median"] or 999))
 for i, t in enumerate(table, 1):
     t["rank"] = i; t["verdict"] = "Didn't run" if t["hybrid"] is None else "Not safe as the main model" if t["false_claims"] or t["extra"] > 1 else "Suitable"
-OUT.write_text(json.dumps({"note": "Real requests to a made-up family, through the whole system and checked against what really changed.", "models": table}, indent=1, ensure_ascii=False), encoding="utf-8")
+page = [t | {k: t[k] / 100 for k in ("hybrid", "direct", "tool") if t[k] is not None} for t in table]  # the page wants shares, not percentages
+OUT.write_text(json.dumps({"note": "Real requests to a made-up family, through the whole system and checked against what really changed.", "models": page}, indent=1, ensure_ascii=False), encoding="utf-8")
 keys = ("rank", "model", "hybrid", "direct", "unseen", "tool", "false_claims", "extra", "false_refusals", "valid_calls", "recovered_calls", "median", "p95", "tps", "first_cold", "vram", "cpu_tps", "verdict")
 print(" | ".join(keys)); [print(" | ".join(str(t[k]) for k in keys)) for t in table]
