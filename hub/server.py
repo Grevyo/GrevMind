@@ -1,0 +1,413 @@
+"""GrevMind's two doors: the devices' API (with the models behind it, on the address Grev Home already uses) and the Control Centre, on its own port."""
+import hashlib, hmac, http.client, json, mimetypes, os, pathlib, re, secrets, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from .pipeline import Pipeline, Unavailable, answer
+from .store import FAMILY, PERMISSIONS, Store
+
+WEB = pathlib.Path(__file__).parent / "web"
+STARTED = time.time()
+MODEL_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/models", "/v1/embeddings")
+ASKED = re.compile(r"^\[[^\]\n]{5,900}\]\n")  # the date and family Grev Home puts before the question
+MCP_TOOLS = [
+    {"name": "ask_home", "description": "Ask GrevMind to look something up or do something at home: the calendar, shopping list, food and supplies, meals, chores, reminders, timers, weather, music and smart home. "
+     "Pass on the person's words as they said them, including days and times. Say only what the result says; if status isn't 'done', nothing more was done.",
+     "inputSchema": {"type": "object", "properties": {"request": {"type": "string", "description": "What they asked, in their own words"}}, "required": ["request"]}},
+    {"name": "remember", "description": "Keep a lasting preference or fact someone asks you to remember. Never passwords or bank details.",
+     "inputSchema": {"type": "object", "properties": {"what": {"type": "string"}}, "required": ["what"]}},
+]
+
+
+class Models:
+    """The models behind GrevMind. The first is what every device sees as the model name it already has."""
+    def __init__(self, store, config): self.store, self.config = store, config
+
+    def route(self, task="default"):
+        routes = self.store.setting("routes") or {}
+        name = routes.get(task) or routes.get("default") or "main"
+        return (name, self.config["models"][name]) if name in self.config["models"] else ("main", self.config["models"]["main"])
+
+    def fallback(self, name):
+        other = (self.store.setting("routes") or {}).get("fallback")
+        return (other, self.config["models"][other]) if other and other != name and other in self.config["models"] else None
+
+    def open(self, model, method, path, body, timeout):
+        url = urllib.parse.urlsplit(model["url"])
+        conn = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=timeout)
+        headers = {"Content-Type": "application/json"}
+        if model.get("key"): headers["Authorization"] = "Bearer " + model["key"]
+        conn.request(method, path, body, headers)
+        return conn, conn.getresponse()
+
+    def health(self):
+        def check(name, m, out):
+            try:
+                with urllib.request.urlopen(m["url"] + "/health", timeout=2) as r: out[name] = r.status == 200
+            except OSError: out[name] = False
+        out, jobs = {}, []
+        for n, m in self.config["models"].items(): jobs.append(threading.Thread(target=check, args=(n, m, out))); jobs[-1].start()
+        for j in jobs: j.join()
+        return out
+
+
+class Hub:
+    def __init__(self, store, config):
+        self.store, self.config = store, config
+        self.pipeline, self.models = Pipeline(store), Models(store, config)
+        self.sessions, self.failed, self.linked = {}, [], {}
+        self.lock = threading.Lock()
+        threading.Thread(target=self.housekeeping, daemon=True).start()
+
+    def housekeeping(self):
+        while True:
+            try: self.store.tidy()
+            except Exception as e: print("tidy failed:", e, flush=True)
+            time.sleep(3600)
+
+    # ---- a model call from Grev Home, recorded against the request it's for
+    def request_for(self, device, body, given):
+        if given and self.store.row("SELECT id FROM requests WHERE id=?", given): return given, False
+        asked = next((m.get("content") for m in reversed(body.get("messages") or []) if m.get("role") == "user"), "")
+        if isinstance(asked, list): asked = " ".join(p.get("text", "") for p in asked if isinstance(p, dict))
+        asked = ASKED.sub("", str(asked or ""))[:2000] or "(no words)"
+        mark = (device["id"], hashlib.sha256(asked.encode()).hexdigest())
+        with self.lock:
+            self.linked = {k: v for k, v in self.linked.items() if time.time() - v[1] < 120}
+            follow = body.get("messages") and body["messages"][-1].get("role") == "tool"
+            if follow and mark in self.linked: return self.linked[mark][0], True
+            rid, _ = self.store.begin(device["id"], asked)
+            self.linked[mark] = (rid, time.time())
+            return rid, True
+
+    def chat(self, handler, device, raw):
+        body = json.loads(raw)
+        if not isinstance(body, dict): raise ValueError("Expected an object")
+        rid, own = self.request_for(device, body, handler.headers.get("X-GrevMind-Request"))
+        name, model = self.models.route(handler.headers.get("X-GrevMind-Task", "default"))
+        timeout, stream = self.store.setting("model_timeout"), bool(body.get("stream"))
+        sent = json.dumps(body | {"model": model.get("model", body.get("model"))}).encode()
+        self.store.event(rid, "model_started", {"model": name, "tools_offered": len(body.get("tools") or []), "messages": len(body.get("messages") or [])})
+        began, conn = time.time(), None
+        try:
+            try:
+                conn, reply = self.models.open(model, "POST", "/v1/chat/completions", sent, timeout)
+                if reply.status >= 500: raise OSError(f"answered {reply.status}")
+            except (OSError, http.client.HTTPException) as e:
+                self.store.event(rid, "model_failed", {"model": name, "error": f"{type(e).__name__}: {e}"})
+                other = self.models.fallback(name)
+                if not other or isinstance(e, TimeoutError): raise
+                name, model = other
+                self.store.event(rid, "model_started", {"model": name, "fallback": True})
+                conn, reply = self.models.open(model, "POST", "/v1/chat/completions", json.dumps(body | {"model": model.get("model", body.get("model"))}).encode(), timeout)
+            if stream and reply.status == 200: return self.stream(handler, reply, rid, name, began, own)
+            data = reply.read()
+        except (OSError, http.client.HTTPException) as e:
+            if own: self.store.finish(rid, "failed", "model", "The AI model didn't answer.", {"error": str(e)})
+            return handler.send(502, {"error": {"message": "GrevMind's AI model didn't answer.", "type": "model_unavailable"}})
+        finally:
+            if conn and not stream: conn.close()
+        self.record(rid, name, reply.status, data, began, own)
+        handler.send_raw(reply.status, data, "application/json")
+
+    def record(self, rid, name, status, data, began, own):
+        try: got = json.loads(data)
+        except ValueError: got = {}
+        message = ((got.get("choices") or [{}])[0] or {}).get("message") or {}
+        calls = [{"tool": c["function"]["name"], "arguments": c["function"].get("arguments")} for c in message.get("tool_calls") or [] if c.get("function")]
+        timings, usage = got.get("timings") or {}, got.get("usage") or {}
+        self.store.event(rid, "model_finished", {"model": name, "status": status, "ms": int((time.time() - began) * 1000), "prompt_tokens": usage.get("prompt_tokens"),
+            "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"), "output_tokens": usage.get("completion_tokens"),
+            "tokens_per_second": round(timings.get("predicted_per_second") or 0, 1) or None, "chose_tools": calls, "said": message.get("content") or None,
+            "error": (got.get("error") or {}).get("message") if isinstance(got.get("error"), dict) else None})
+        if own:
+            said = message.get("content") or ("Chose: " + ", ".join(c["tool"] for c in calls) if calls else "")
+            self.store.finish(rid, "done" if status == 200 else "failed", "model", said, {"model": name, "chose_tools": calls})
+
+    def stream(self, handler, reply, rid, name, began, own):
+        handler.send_response(200); handler.send_header("Content-Type", "text/event-stream"); handler.send_header("Cache-Control", "no-cache")
+        handler.send_header("Connection", "close"); handler.end_headers(); handler.close_connection = True
+        first, said, ok = None, [], True
+        try:
+            while line := reply.readline():
+                if line.startswith(b"data: {"):
+                    first = first or time.time()
+                    try: said.append((json.loads(line[6:])["choices"][0].get("delta") or {}).get("content") or "")
+                    except (ValueError, KeyError, IndexError): pass
+                handler.wfile.write(line); handler.wfile.flush()
+        except (OSError, http.client.HTTPException): ok = False
+        text = "".join(said)
+        self.store.event(rid, "model_finished", {"model": name, "ms": int((time.time() - began) * 1000), "first_token_ms": int((first - began) * 1000) if first else None, "said": text, "complete": ok})
+        if own: self.store.finish(rid, "done" if ok else "interrupted", "model", text, {"model": name})
+
+    def report(self, device, b):
+        """A request Grev Home answered by itself, with no model, so it shows up here too."""
+        rid, old = self.store.begin(device["id"], str(b.get("text") or "")[:2000], b.get("member"), b.get("id"))
+        if old: return rid
+        for a in (b.get("actions") or [])[:20]: self.store.event(rid, "tool", a)
+        status = b.get("status") if b.get("status") in ("done", "failed", "needs_answer", "refused") else "done"
+        result = answer(rid, status, str(b.get("reply") or "")[:2000], route="no model", changes=(b.get("changes") or [])[:50])
+        self.store.finish(rid, status, "no model", result["summary"], result)
+        if isinstance(b.get("ms"), int): self.store.run("UPDATE requests SET ms=? WHERE id=?", b["ms"], rid)
+        return rid
+
+    def mcp(self, device, m):
+        method, mid = m.get("method"), m.get("id")
+        ok = lambda result: {"jsonrpc": "2.0", "id": mid, "result": result}
+        if mid is None: return None  # a notification
+        if method == "initialize": return ok({"protocolVersion": (m.get("params") or {}).get("protocolVersion", "2024-11-05"), "capabilities": {"tools": {}}, "serverInfo": {"name": "GrevMind", "version": "1.0"}})
+        if method == "ping": return ok({})
+        if method == "tools/list": return ok({"tools": MCP_TOOLS})
+        if method != "tools/call": return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Unknown method"}}
+        p = m.get("params") or {}; args = p.get("arguments") or {}
+        words = args.get("request") if p.get("name") == "ask_home" else "remember that " + str(args.get("what") or "") if p.get("name") == "remember" else None
+        if not isinstance(words, str) or not words.strip(): return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "Unknown tool, or nothing was asked"}}
+        r = self.pipeline.handle(device, words, idem=f"mcp:{args['id']}" if isinstance(args.get("id"), str) else None)
+        # Only what's to be said, and whether it was done, leaves the house.
+        out = {k: r[k] for k in ("request_id", "status", "summary", "needs", "warnings")} | {"sources": [s.get("url") for s in r["sources"] if isinstance(s, dict)]}
+        return ok({"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}], "isError": r["status"] in ("failed", "refused", "unavailable")})
+
+    # ---- the Control Centre
+    def overview(self):
+        s, day = self.store, time.time() - 86400
+        times = sorted(r["ms"] for r in s.rows("SELECT ms FROM requests WHERE at>? AND ms IS NOT NULL AND dry=0", day))
+        at = lambda q: times[min(len(times) - 1, int(len(times) * q))] if times else None
+        count = {r["status"]: r["n"] for r in s.rows("SELECT status, COUNT(*) n FROM requests WHERE at>? AND dry=0 GROUP BY status", day)}
+        routes = {r["route"] or "none": r["n"] for r in s.rows("SELECT route, COUNT(*) n FROM requests WHERE at>? AND dry=0 GROUP BY route", day)}
+        health = self.models.health(); t = self.pipeline.tablet
+        return {"started": STARTED, "version": self.config.get("version", "dev"), "requests": count, "routes": routes, "median_ms": at(0.5), "p95_ms": at(0.95),
+                "models": [{"name": n, "model": m.get("label") or m.get("model"), "where": m.get("where"), "running": health.get(n)} for n, m in self.config["models"].items()],
+                "routing": s.setting("routes"), "tablet": {"online": t.online, "seen": t.seen or None, "about": t.about},
+                "errors": s.rows("SELECT id,at,device,text,summary,status FROM requests WHERE status IN ('failed','unavailable','interrupted') ORDER BY at DESC LIMIT 8"),
+                "active": s.rows("SELECT id,at,device,text FROM requests WHERE status='working' ORDER BY at"), "machine": machine(), "devices": self.devices()}
+
+    def devices(self): return [d | {"permissions": json.loads(d["permissions"])} for d in self.store.rows("SELECT id,name,kind,permissions,created,last_seen,enabled FROM devices ORDER BY created")]
+
+    def search(self, q):
+        where, args = ["1=1"], []
+        for key in ("device", "member", "status", "route"):
+            if q.get(key): where.append(f"{key}=?"); args.append(q[key])
+        if q.get("q"):
+            where.append("(text LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR result LIKE ? ESCAPE '\\')")
+            args += ["%" + re.sub(r"([\\%_])", r"\\\1", q["q"]) + "%"] * 3
+        if q.get("from"): where.append("at>=?"); args.append(float(q["from"]))
+        if q.get("to"): where.append("at<?"); args.append(float(q["to"]))
+        if q.get("before"): where.append("at<?"); args.append(float(q["before"]))
+        limit = max(1, min(5000 if q.get("export") else 200, int(q.get("limit") or 50)))
+        return self.store.rows(f"SELECT id,at,device,member,text,status,route,summary,ms,dry FROM requests WHERE {' AND '.join(where)} ORDER BY at DESC LIMIT ?", *args, limit)
+
+
+def machine():
+    out = {}
+    try:
+        mem = dict(line.split(":")[:2] for line in open("/proc/meminfo"))
+        total, free = int(mem["MemTotal"].split()[0]), int(mem["MemAvailable"].split()[0])
+        out |= {"ram_total_mb": total // 1024, "ram_used_mb": (total - free) // 1024, "load": os.getloadavg()[0], "cpus": os.cpu_count()}
+    except (OSError, KeyError, AttributeError): pass
+    if shutil.which("nvidia-smi"):
+        try:
+            text = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=4).stdout
+            out["gpus"] = [dict(zip(("name", "used_mb", "total_mb", "busy", "temperature"), [x.strip() for x in line.split(",")])) for line in text.strip().splitlines()]
+        except (OSError, subprocess.SubprocessError): pass
+    return out
+
+
+class Base(BaseHTTPRequestHandler):
+    protocol_version, server_version, sys_version = "HTTP/1.1", "GrevMind", ""
+    timeout = 130
+
+    def log_message(self, *a): pass
+
+    def send_raw(self, status, data, kind, headers=()):
+        self.send_response(status); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(data)))
+        for k, v in headers: self.send_header(k, v)
+        if not any(k == "Cache-Control" for k, _ in headers): self.send_header("Cache-Control", "no-store")
+        self.end_headers(); self.wfile.write(data)
+
+    def send(self, status, data, headers=()): self.send_raw(status, json.dumps(data, ensure_ascii=False).encode(), "application/json", headers)
+
+    def body(self, most=12_000_000):
+        length = int(self.headers.get("Content-Length") or 0)
+        if not 0 <= length <= most: self.close_connection = True; raise ValueError("That's too big.")
+        return self.rfile.read(length)
+
+    def guard(self, action):
+        try: action()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError): self.close_connection = True
+        except (ValueError, KeyError, TypeError) as e: self.send(400, {"error": str(e) if isinstance(e, ValueError) and not isinstance(e, json.JSONDecodeError) else "That request isn't right."})
+
+
+class DeviceDoor(Base):
+    def do_GET(self): self.guard(lambda: self.handle_one("GET"))
+    def do_POST(self): self.guard(lambda: self.handle_one("POST"))
+
+    def handle_one(self, method):
+        hub, path = self.server.hub, self.path.split("?")[0]
+        if path == "/health": return self.send(200, {"status": "ok"})
+        raw = self.body() if method == "POST" else b""
+        device = hub.store.device(self.headers.get("Authorization", "").removeprefix("Bearer ").strip())
+        if not device: return self.send(401, {"error": {"message": "Invalid API Key", "type": "authentication_error", "code": 401}})
+        home = device["kind"] == "grevhome"
+        if path in MODEL_PATHS or path == "/props":
+            if not home: return self.send(403, {"error": "Only Grev Home uses the models directly."})
+            if path == "/v1/chat/completions" and method == "POST": return hub.chat(self, device, raw)
+            conn, reply = hub.models.open(hub.models.route()[1], method, path, raw or None, 30)
+            try: return self.send_raw(reply.status, reply.read(), "application/json")
+            finally: conn.close()
+        if path == "/mcp" and method == "POST":
+            out = hub.mcp(device, json.loads(raw))
+            return self.send(200, out) if out else self.send_raw(202, b"", "application/json")
+        if not path.startswith("/grevmind/v1/") or method != "POST": return self.send(404, {"error": "Not found"})
+        what, b = path.removeprefix("/grevmind/v1/"), json.loads(raw or b"{}")
+        if what == "requests":
+            return self.send(200, hub.pipeline.handle(device, b.get("text"), b.get("member"), b.get("id"), b.get("history"), bool(b.get("dry_run"))))
+        if not home: return self.send(403, {"error": "Only Grev Home does that."})
+        if what == "link/next": return self.send(200, {"job": hub.pipeline.tablet.next(float(b.get("wait", 25)), b.get("about"))})
+        if what == "link/done": return self.send(200, {"wanted": hub.pipeline.tablet.done(str(b["id"]), b["result"])})
+        if what == "report": return self.send(200, {"request_id": hub.report(device, b)})
+        if what == "memories": return self.send(200, {"memories": [{"id": m["id"], "text": m["text"], "kind": m["kind"]} for m in hub.pipeline.memory.relevant(b.get("member"), str(b.get("text") or ""))]})
+        self.send(404, {"error": "Not found"})
+
+
+class ControlDoor(Base):
+    HEADERS = (("Content-Security-Policy", "default-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"),
+               ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"))
+
+    def do_GET(self): self.guard(lambda: self.handle_one("GET"))
+    def do_POST(self): self.guard(lambda: self.handle_one("POST"))
+
+    def session(self):
+        found = re.search(r"(?:^|;\s*)grevmind=([\w-]{20,})", self.headers.get("Cookie", ""))
+        return bool(found) and self.server.hub.sessions.get(found[1], 0) > time.time()
+
+    def handle_one(self, method):
+        hub = self.server.hub; url = urllib.parse.urlsplit(self.path); path = url.path
+        if path == "/health": return self.send(200, {"status": "ok"})
+        if method == "GET" and not path.startswith("/api/"): return self.page(path)
+        raw = self.body(200_000) if method == "POST" else b""
+        if method == "POST":
+            # Only this page may change things, whatever another site open in the same browser sends.
+            origin = self.headers.get("Origin")
+            if self.headers.get("X-GrevMind") != "1" or (origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host")): return self.send(403, {"error": "Use the Control Centre."})
+        if path == "/api/login" and method == "POST": return self.login(json.loads(raw))
+        if not self.session(): return self.send(401, {"error": "Sign in."})
+        q = dict(urllib.parse.parse_qsl(url.query)); what = path.removeprefix("/api/")
+        if method == "GET": return self.read(hub, what, q)
+        self.change(hub, what, json.loads(raw or b"{}"))
+
+    def page(self, path):
+        name = "index.html" if path in ("/", "/index.html") else path.lstrip("/")
+        file = (WEB / name).resolve()
+        if WEB.resolve() not in file.parents or not file.is_file(): return self.send(404, {"error": "Not found"})
+        self.send_raw(200, file.read_bytes(), (mimetypes.guess_type(file.name)[0] or "application/octet-stream") + ("; charset=utf-8" if file.suffix in (".html", ".css", ".js") else ""),
+                      self.HEADERS + (("Cache-Control", "no-cache"),))
+
+    def login(self, b):
+        hub, now = self.server.hub, time.time()
+        with hub.lock:
+            hub.failed = [t for t in hub.failed if now - t < 300]
+            if len(hub.failed) >= 8: return self.send(429, {"error": "Too many tries. Wait five minutes."})
+            if not hmac.compare_digest(str(b.get("key", "")).encode(), hub.config["admin_key"].encode()): hub.failed.append(now); return self.send(401, {"error": "That key isn't right."})
+            hub.sessions = {k: v for k, v in hub.sessions.items() if v > now}
+            token = secrets.token_urlsafe(32); hub.sessions[token] = now + 30 * 86400
+        self.send(200, {"ok": True}, (("Set-Cookie", f"grevmind={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={30 * 86400}"),))
+
+    def read(self, hub, what, q):
+        s = hub.store
+        if what == "overview": return self.send(200, hub.overview())
+        if what == "requests":
+            rows = hub.search(q)
+            return self.send(200, rows, (("Content-Disposition", "attachment; filename=grevmind-requests.json"),) if q.get("export") else ())
+        if what.startswith("requests/"):
+            found = s.row("SELECT * FROM requests WHERE id=?", what[9:])
+            if not found: return self.send(404, {"error": "Not found"})
+            return self.send(200, found | {"result": json.loads(found["result"] or "null"), "events": [e | {"data": json.loads(e["data"])} for e in s.rows("SELECT * FROM events WHERE request_id=? ORDER BY seq", found["id"])]})
+        if what == "memories": return self.send(200, s.rows("SELECT * FROM memories WHERE replaced_by IS NULL ORDER BY updated DESC"), (("Content-Disposition", "attachment; filename=grevmind-memories.json"),) if q.get("export") else ())
+        if what == "devices": return self.send(200, hub.devices())
+        if what == "models": return self.send(200, {"models": hub.overview()["models"], "routes": s.setting("routes"), "benchmarks": benchmarks(hub.config)})
+        if what == "settings": return self.send(200, {k: s.setting(k) for k in ("retention_days", "keep_words", "model_timeout", "tablet_timeout", "rate_per_minute")})
+        if what == "live": return self.live(s, q)
+        self.send(404, {"error": "Not found"})
+
+    def live(self, s, q):
+        """Events as they're written, straight from the record: nothing here is made up for the page."""
+        last = self.headers.get("Last-Event-ID") or q.get("after")
+        seq = int(last) if last else (s.row("SELECT MAX(seq) n FROM events")["n"] or 0)
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store"); self.send_header("Connection", "close"); self.end_headers()
+        self.close_connection = True; self.wfile.write(b"retry: 2000\n\n"); self.wfile.flush(); quiet = time.time()
+        while True:
+            for e in s.events_after(seq):
+                seq = e["seq"]; self.wfile.write(f"id: {seq}\ndata: {json.dumps(e, ensure_ascii=False)}\n\n".encode()); quiet = time.time()
+            if time.time() - quiet > 15: self.wfile.write(b": still here\n\n"); quiet = time.time()
+            self.wfile.flush()
+            with s.changed: s.changed.wait(5)
+
+    def change(self, hub, what, b):
+        s = hub.store
+        if what == "ask":
+            device = {"id": "control-centre", "name": "Control Centre", "permissions": list(PERMISSIONS)}
+            # From here everything is a rehearsal: nothing in the house changes.
+            return self.send(200, hub.pipeline.handle(device, b.get("text"), b.get("member"), dry=True))
+        if what == "requests/delete": return self.send(200, {"deleted": s.run("DELETE FROM events WHERE request_id=?", b["id"]) and s.run("DELETE FROM requests WHERE id=?", b["id"])})
+        if what == "memories/add": return self.send(200, dict(zip(("id", "outcome"), hub.pipeline.memory.add(b.get("owner") or FAMILY, str(b.get("text") or ""), b.get("kind") or "fact", b.get("subject"), "added in the Control Centre"))))
+        if what == "memories/forget": return self.send(200, {"forgotten": hub.pipeline.memory.forget(b["id"])})
+        if what == "devices/add":
+            name = str(b.get("name") or "").strip()
+            if not 1 <= len(name) <= 40: raise ValueError("Give it a name.")
+            if b.get("kind") not in ("stackchan", "grevbot", "other"): raise ValueError("Choose what kind of device it is.")
+            did = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "device"
+            if s.row("SELECT 1 FROM devices WHERE id=?", did): raise ValueError("There's already a device called that.")
+            return self.send(200, {"id": did, "key": s.add_device(did, name, b["kind"], b.get("permissions") or ["read"])})
+        if what == "devices/change":
+            found = s.row("SELECT * FROM devices WHERE id=?", b["id"])
+            if not found: return self.send(404, {"error": "Not found"})
+            if found["kind"] == "grevhome": raise ValueError("Grev Home stays connected: the tablet and Dots need it.")
+            allowed = b.get("permissions", json.loads(found["permissions"]))
+            if set(allowed) - set(PERMISSIONS): raise ValueError("Unknown permission.")
+            s.run("UPDATE devices SET permissions=?, enabled=? WHERE id=?", json.dumps(sorted(allowed)), int(bool(b.get("enabled", found["enabled"]))), b["id"])
+            return self.send(200, {"saved": True})
+        if what == "routes":
+            if any(v and v not in hub.config["models"] for v in b.values()) or not b.get("default"): raise ValueError("Choose a model that's set up.")
+            s.set("routes", {k: v for k, v in b.items() if k in ("default", "fallback") and v}); return self.send(200, s.setting("routes"))
+        if what == "settings":
+            limits = {"retention_days": (1, 3650), "model_timeout": (10, 600), "tablet_timeout": (5, 600), "rate_per_minute": (1, 600)}
+            for k, v in b.items():
+                if k == "keep_words" and isinstance(v, bool): continue
+                if k not in limits or isinstance(v, bool) or not isinstance(v, (int, float)) or not limits[k][0] <= v <= limits[k][1]: raise ValueError(f"{k.replace('_', ' ')} isn't right.")
+            for k, v in b.items(): s.set(k, v)
+            return self.send(200, {"saved": True})
+        self.send(404, {"error": "Not found"})
+
+
+def benchmarks(config):
+    file = pathlib.Path(config.get("benchmarks") or "/nowhere")
+    try: return json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError): return None
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads, allow_reuse_address = True, os.name != "nt"
+    def __init__(self, address, door, hub): super().__init__(address, door); self.hub = hub
+
+
+def start(config, store=None, host="0.0.0.0", ports=(8080, 8090)):
+    store = store or Store(config["database"])
+    if len(config["admin_key"]) < 12: raise SystemExit("The Control Centre key is too short.")
+    # Grev Home's own key, so the tablet carries on as it is.
+    store.add_device("grevhome", "Grev Home", "grevhome", PERMISSIONS, config["grevhome_key"])
+    hub = Hub(store, config)
+    doors = [Server((host, ports[0]), DeviceDoor, hub), Server((host, ports[1]), ControlDoor, hub)]
+    for d in doors: threading.Thread(target=d.serve_forever, daemon=True).start()
+    return hub, doors
+
+
+def main():
+    os.umask(0o077)
+    config = json.loads(pathlib.Path(os.environ["GREVMIND_CONFIG"]).read_text(encoding="utf-8"))
+    read = lambda p: (lambda t: t.split("=", 1)[1] if re.match(r"^[A-Z_]+=", t) else t)(pathlib.Path(p).read_text(encoding="utf-8").strip())
+    config["grevhome_key"], config["admin_key"] = read(config["grevhome_key_file"]), read(config["admin_key_file"])
+    for m in config["models"].values():
+        if m.get("key_file"): m["key"] = read(m["key_file"])
+    start(config); print("GrevMind is up", flush=True)
+    threading.Event().wait()
+
+
+if __name__ == "__main__": main()

@@ -1,0 +1,113 @@
+import json, tempfile, threading, time, unittest
+from pathlib import Path
+from hub.memory import Memory
+from hub.pipeline import Pipeline
+from hub.store import FAMILY, Store, redact
+
+
+class HubCase(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True); self.path = str(Path(self.dir.name, "hub.sqlite"))
+        self.store = Store(self.path); self.pipe = Pipeline(self.store); self.jobs = []
+        self.key = self.store.add_device("stackchan", "StackChan", "stackchan", ["read", "write", "research", "memory"])
+        self.device = self.store.device(self.key)
+
+    def tearDown(self): self.store.db.close(); self.dir.cleanup()
+
+    def tablet(self, reply, delay=0):
+        """A pretend tablet that answers every job the same way."""
+        self.pipe.tablet.seen = time.time()
+        def run():
+            while job := self.pipe.tablet.next(2):
+                self.jobs.append(job); time.sleep(delay); self.pipe.tablet.done(job["id"], reply)
+        threading.Thread(target=run, daemon=True).start()
+
+    def test_a_household_request_is_done_by_the_tablet_and_recorded(self):
+        self.tablet({"reply": "Milk: 2 in the fridge.", "source": "grevos", "changes": [], "actions": [{"tool": "check_stock", "ok": True}]})
+        r = self.pipe.handle(self.device, "Have we got any milk?", "GH-1")
+        self.assertEqual(("done", "no model", "Milk: 2 in the fridge."), (r["status"], r["route"], r["summary"]))
+        kinds = [e["kind"] for e in self.store.events_after(0)]
+        self.assertEqual(["received", "authorised", "sent", "tool", "finished"], kinds)
+
+    def test_the_same_request_sent_twice_is_done_once(self):
+        self.tablet({"reply": "Added.", "source": "grevos", "changes": ["x"]}, delay=0.3)
+        out = []
+        both = [threading.Thread(target=lambda: out.append(self.pipe.handle(self.device, "add milk", idem="abc"))) for _ in range(2)]
+        for t in both: t.start()
+        for t in both: t.join()
+        self.assertEqual(1, len(self.jobs)); self.assertEqual(out[0], out[1])
+        self.pipe.handle(self.device, "add milk", idem="abd"); self.assertEqual(2, len(self.jobs))
+
+    def test_with_the_tablet_off_it_says_so_and_claims_nothing(self):
+        r = self.pipe.handle(self.device, "add milk to the list")
+        self.assertEqual("unavailable", r["status"]); self.assertEqual([], r["changes"]); self.assertIn("isn't connected", r["summary"])
+
+    def test_a_job_given_up_on_is_never_done_later(self):
+        self.store.set("tablet_timeout", 0.2); self.pipe.tablet.seen = time.time()
+        self.assertEqual("unavailable", self.pipe.handle(self.device, "add milk")["status"])
+        self.assertIsNone(self.pipe.tablet.next(0.2))
+
+    def test_a_device_without_write_is_read_only_and_a_dry_run_is_too(self):
+        self.tablet({"reply": "ok", "source": "grevos"})
+        looker = self.store.device(self.store.add_device("viewer", "Viewer", "other", ["read"]))
+        self.pipe.handle(looker, "add milk"); self.pipe.handle(self.device, "add milk", dry=True); self.pipe.handle(self.device, "add milk")
+        self.assertEqual([True, True, False], [j["readOnly"] for j in self.jobs])
+        self.assertEqual("refused", self.pipe.handle(looker, "remember that I like tea")["status"])
+
+    def test_keys_are_checked_and_a_switched_off_device_is_refused(self):
+        self.assertIsNone(self.store.device("wrong")); self.assertIsNone(self.store.device(""))
+        self.store.run("UPDATE devices SET enabled=0 WHERE id='stackchan'"); self.assertIsNone(self.store.device(self.key))
+        self.assertNotIn(self.key, json.dumps(self.store.rows("SELECT * FROM devices")))
+
+    def test_too_many_requests_are_refused(self):
+        self.store.set("rate_per_minute", 2)
+        self.assertEqual(["unavailable", "unavailable", "refused"], [self.pipe.handle(self.device, "hi")["status"] for _ in range(3)])
+
+    def test_a_restart_keeps_history_and_marks_what_was_cut_off(self):
+        self.store.begin("stackchan", "half done"); self.store.db.close(); self.store = Store(self.path)
+        self.assertEqual("interrupted", self.store.row("SELECT status FROM requests")["status"])
+        self.assertIsNotNone(self.store.device(self.key))
+
+    def test_secrets_are_hidden_before_they_are_written(self):
+        self.assertEqual({"adminPin": "[hidden]", "a": [{"token": "[hidden]"}], "text": "the password is [hidden]"},
+                         redact({"adminPin": "1234", "a": [{"token": "x"}], "text": "the password is hunter2"}))
+        self.store.begin("d", "the wifi password is hunter2"); self.assertNotIn("hunter2", json.dumps(self.store.rows("SELECT * FROM requests")))
+
+    def test_old_history_goes_when_it_should(self):
+        rid, _ = self.store.begin("d", "old"); self.store.run("UPDATE requests SET at=?", time.time() - 91 * 86400)
+        self.assertEqual(1, self.store.tidy())
+
+
+class MemoryCase(HubCase):
+    def setUp(self): super().setUp(); self.memory = Memory(self.store)
+
+    def test_people_only_get_their_own_and_the_households(self):
+        self.memory.add("GH-1", "I hate mushrooms", "preference"); self.memory.add("GH-2", "I love mushrooms", "preference"); self.memory.add(FAMILY, "Mushrooms go on pizza night")
+        self.assertEqual({"I hate mushrooms", "Mushrooms go on pizza night"}, {m["text"] for m in self.memory.relevant("GH-1", "mushrooms?")})
+        self.assertEqual({"Mushrooms go on pizza night"}, {m["text"] for m in self.memory.relevant(None, "mushrooms?")})
+
+    def test_allergies_come_with_any_food_question(self):
+        self.memory.add(FAMILY, "Ava is allergic to peanuts", "dietary")
+        self.assertEqual(1, len(self.memory.relevant(None, "what's for dinner tonight"))); self.assertEqual([], self.memory.relevant(None, "play some music"))
+
+    def test_the_same_thing_is_kept_once_and_a_correction_replaces_it(self):
+        a, first = self.memory.add("GH-1", "I take two sugars", "preference", "sugar"); b, again = self.memory.add("GH-1", "I take two sugars.", "preference", "sugar")
+        self.assertEqual((a, "added", "kept"), (b, first, again))
+        self.assertEqual("replaced", self.memory.add("GH-1", "I take no sugar", "preference", "sugar")[1])
+        self.assertEqual("kept", self.memory.add("GH-1", "I take three sugars", "preference", "sugar", inferred=True)[1])
+        self.assertEqual(["I take no sugar"], [m["text"] for m in self.memory.visible("GH-1")])
+
+    def test_live_records_and_secrets_are_not_remembered(self):
+        for text in ("there's milk in the fridge", "my pin is 1234", "card number 4111 1111 1111 1111"):
+            with self.assertRaises(ValueError): self.memory.add("GH-1", text)
+
+    def test_forgetting_leaves_no_trace_of_older_versions(self):
+        self.memory.add("GH-1", "I take two sugars", "preference", "sugar"); new, _ = self.memory.add("GH-1", "I take no sugar", "preference", "sugar")
+        self.assertTrue(self.memory.forget(new)); self.assertEqual([], self.store.rows("SELECT * FROM memories"))
+
+    def test_told_through_a_request(self):
+        r = self.pipe.handle(self.device, "Remember that Ava is allergic to nuts")
+        self.assertEqual(("done", "memory"), (r["status"], r["route"])); self.assertEqual("dietary", self.memory.visible(None)[0]["kind"])
+
+
+if __name__ == "__main__": unittest.main()
