@@ -2,6 +2,9 @@
 set -eu
 export DOCKER_CONFIG=/tmp
 APP=/DATA/AppData/GrevMind-Control; ROOT=/media/SSD-SanDisk/GrevMind; HOME1=$ROOT/home-1; IMG=docker.io/library/python@sha256:aa3a056c21861a1f0ca5b3ec83e026b97c7a4c16797c6a1e37fdb6561c86f0a6
+# MAIN=no in front of a script leaves the P2000 alone: the old model answers instead.
+start() { if [ "${MAIN:-yes}" = yes ]; then docker compose -f $APP/docker-compose.yml up -d; else docker compose -f $APP/docker-compose.yml up -d hub research search; fi; }
+ready() { [ "${MAIN:-yes}" != yes ] || up grevmind-main 150; up grevmind-hub 90; }
 say() { echo "$(date +%T) $*"; }
 up() { # up <container> <seconds>: waits until it says it's healthy
   i=0; while [ $i -lt "$2" ]; do [ "$(docker inspect -f '{{.State.Health.Status}}' "$1" 2>/dev/null)" = healthy ] && return 0; sleep 1; i=$((i+1)); done; say "$1 isn't healthy after $2 seconds"; return 1; }

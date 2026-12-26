@@ -48,6 +48,9 @@ class ServerCase(unittest.TestCase):
         self.hub.config["fallback"] = "main"; self.hub.store.set("routes", {"default": "dead"}); self.hub.models.missed = {"dead": 2}
         FakeModel.replies = [says("From the backup.")]; ask = {"model": "gm-home-1", "messages": [{"role": "user", "content": "hello"}]}
         self.assertEqual("From the backup.", self.call(0, "/v1/chat/completions", ask, KEY)[1]["choices"][0]["message"]["content"])
+        # The list of models too: the tablet looks for its model there when it reconnects.
+        for missed in ({}, {"dead": 2}): self.hub.models.missed = missed; self.assertEqual(200, self.call(0, "/v1/models", key=KEY)[0])
+        self.hub.models.missed = {"dead": 2, "main": 2}; self.assertEqual(502, self.call(0, "/v1/models", key=KEY)[0])
         self.hub.models.missed = {"dead": 2, "main": 2}; t = time.time(); self.assertEqual(502, self.call(0, "/v1/chat/completions", ask, KEY)[0]); self.assertLess(time.time() - t, 1)
 
     def test_the_tablet_carries_on_with_the_key_and_model_it_has(self):

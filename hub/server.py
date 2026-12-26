@@ -50,6 +50,15 @@ class Models:
         conn.request(method, path, body, headers)
         return conn, conn.getresponse()
 
+    def either(self, method, path, body, timeout):
+        """Asks the usual model, or the backup if it isn't there. None when neither is."""
+        name, model = self.route()
+        for name, model in [x for x in ((name, model), self.fallback(name)) if x]:
+            if self.down(name): continue
+            try: return self.open(model, method, path, body, timeout)
+            except (OSError, http.client.HTTPException): continue
+        return None
+
     def health(self):
         def check(name, m, out):
             try:
@@ -353,7 +362,9 @@ class DeviceDoor(Base):
         if path in MODEL_PATHS or path == "/props":
             if not home: return self.send(403, {"error": "Only Grev Home uses the models directly."})
             if path == "/v1/chat/completions" and method == "POST": return hub.chat(self, device, raw)
-            conn, reply = hub.models.open(hub.models.route()[1], method, path, raw or None, 30)
+            got = hub.models.either(method, path, raw or None, 30)
+            if not got: return self.send(502, {"error": {"message": "GrevMind's AI model didn't answer.", "type": "model_unavailable"}})
+            conn, reply = got
             try: return self.send_raw(reply.status, reply.read(), "application/json")
             finally: conn.close()
         if path == "/mcp" and method == "POST":
