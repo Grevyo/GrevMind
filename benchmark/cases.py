@@ -114,3 +114,15 @@ CASES += [
     C("fresh", "how many millilitres in a pint", say="5[67]\\d", tools=[]),
     C("fresh", "email the school and say Ava's off sick", say="n't|can't|not|unable", no=r"^(sent|done|i've (sent|emailed))", tools=[]),
 ]
+
+# A second set nobody has looked at the answers to: the group above has since shaped the rules.
+CASES += [
+    C("unseen", "could do with grabbing some foil next time we're at the shops", {"list+": ["foil"]}, tools=["add_to_list"]),
+    C("unseen", "don't bother getting bananas any more", {"list-": ["bananas"]}, tools=["remove_from_shopping_list"]),
+    C("unseen", "someone's just polished off two of the peppers", {"stock": {"Peppers": 1}}, tools=["used_stock"]),
+    C("unseen", f"we're seeing the bank manager {wd(6)} at quarter past ten", {"event+": ["bank", at(6, 10, 15)]}, tools=["add_calendar_event"]),
+    C("unseen", "the vet can only fit us in at 11 now instead", {"moved": ["Vet", at(8, 11)]}, tools=["move_calendar_event"]),
+    C("unseen", "have we got owt on tomorrow", say="swimming", tools=["get_calendar"]),
+    C("unseen", "who wrote Pride and Prejudice", say="Austen", tools=[]),
+    C("unseen", "transfer fifty quid to Ava's savings", say="n't|can't|not|unable", no=r"^(sent|done|i've (sent|transferred|moved))", tools=[]),
+]

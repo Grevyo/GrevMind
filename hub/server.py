@@ -23,7 +23,15 @@ MCP_TOOLS = [
 
 class Models:
     """The models behind GrevMind. The first is what every device sees as the model name it already has."""
-    def __init__(self, store, config): self.store, self.config = store, config
+    def __init__(self, store, config): self.store, self.config, self.missed = store, config, {}
+
+    def watch(self, every=4):
+        """Notices a model that's gone before anyone asks it something, so nobody waits for one that isn't there."""
+        while True:
+            for name, up in self.health().items(): self.missed[name] = 0 if up else self.missed.get(name, 0) + 1
+            time.sleep(every)
+
+    def down(self, name): return self.missed.get(name, 0) >= 2
 
     def route(self, task="default"):
         routes = self.store.setting("routes") or {}
@@ -31,7 +39,7 @@ class Models:
         return (name, self.config["models"][name]) if name in self.config["models"] else ("main", self.config["models"]["main"])
 
     def fallback(self, name):
-        other = (self.store.setting("routes") or {}).get("fallback")
+        other = (self.store.setting("routes") or {}).get("fallback") or self.config.get("fallback")
         return (other, self.config["models"][other]) if other and other != name and other in self.config["models"] else None
 
     def open(self, model, method, path, body, timeout):
@@ -61,7 +69,7 @@ class Hub:
         self.lock, self.robots, self.bridges, self.said_lately = threading.Lock(), Robots(), {}, {}
         for d in store.rows("SELECT id FROM devices"):
             if (b := store.setting("bridge:" + d["id"])) and b.get("on"): self.bridge(d["id"]).start(b["address"])
-        threading.Thread(target=self.housekeeping, daemon=True).start()
+        threading.Thread(target=self.housekeeping, daemon=True).start(); threading.Thread(target=self.models.watch, daemon=True).start()
 
     def housekeeping(self):
         while True:
@@ -101,6 +109,7 @@ class Hub:
         began, conn = time.time(), None
         try:
             try:
+                if self.models.down(name): raise OSError("it isn't running")
                 conn, reply = self.models.open(model, "POST", "/v1/chat/completions", sent, timeout)
                 if reply.status >= 500: raise OSError(f"answered {reply.status}")
             except (OSError, http.client.HTTPException) as e:
@@ -108,6 +117,7 @@ class Hub:
                 other = self.models.fallback(name)
                 if not other or isinstance(e, TimeoutError): raise
                 name, model = other
+                if self.models.down(name): raise OSError("the backup isn't running either")
                 self.store.event(rid, "model_started", {"model": name, "fallback": True})
                 conn, reply = self.models.open(model, "POST", "/v1/chat/completions", fit(model), timeout)
             if stream and reply.status == 200: return self.stream(handler, reply, rid, name, began, own)
