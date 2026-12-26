@@ -11,12 +11,12 @@ for f in sorted(FOLDER.glob("*.json")):
     if f.stem in ("facts",): continue
     info = json.loads(f.read_text()); name, quant, licence = FACTS.get(f.stem, (f.stem, "", "")); lines = f.with_suffix(".jsonl")
     rows = [json.loads(l) for l in lines.read_text(encoding="utf-8").splitlines()] if lines.exists() else []
-    cases = [r for r in rows if "group" in r]; hy, di = [r for r in cases if r["mode"] == "hybrid"], [r for r in cases if r["mode"] == "direct"]; asked = [r for r in cases if r["model_calls"]]
+    cases = [r for r in rows if r.get("mode") in ("hybrid", "direct")]; hy, di = [r for r in cases if r["mode"] == "hybrid"], [r for r in cases if r["mode"] == "direct"]; asked = [r for r in cases if r["model_calls"]]
     ran = info["gpu"] if "error" not in info["gpu"] else info.get("partial") or {}
     where = "all on the P2000" if "error" not in info["gpu"] else f"{ran.get('layers')} layers on the P2000" if "error" not in ran and ran else "wouldn't run"
     calls, valid, written = (sum(r[k] for r in cases) for k in ("native_calls", "valid_calls", "written_calls"))
     serious = sum(r["false_claim"] for r in hy); extra = sum(r["extra"] for r in hy)
-    times = [r["seconds"] for r in hy if r["model_calls"]]; other = [r for r in rows if "group" not in r]
+    times = [r["seconds"] for r in hy if r["model_calls"]]; other = [r for r in rows if r.get("mode") not in ("hybrid", "direct")]
     table.append({"model": name, "key": f.stem, "detail": ", ".join(x for x in (quant, f"{ran['size'] / 1e9:.1f} GB" if ran.get("size") else "", where, licence) if x), "cases": len(hy),
                   "hybrid": share(hy), "direct": share(di), "unseen": share([r for r in hy if r["group"] in ("fresh", "unseen")]), "tool": share(asked, lambda r: r["tool_ok"]), "extra": extra, "false_claims": serious, "false_refusals": sum(r["false_refusal"] for r in hy),
                   "valid_calls": round(100 * valid / calls) if calls else None, "recovered_calls": written, "median": round(statistics.median(times), 1) if times else None, "p95": round(p95(times), 1) if times else None,
