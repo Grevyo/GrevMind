@@ -25,7 +25,7 @@ def says(content=None, call=None):
 class ServerCase(unittest.TestCase):
     def setUp(self):
         FakeModel.seen, FakeModel.replies = [], []
-        self.model = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeModel); threading.Thread(target=self.model.serve_forever, daemon=True).start()
+        self.model = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeModel); threading.Thread(target=self.model.serve_forever, args=(0.05,), daemon=True).start()
         self.dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         config = {"database": str(Path(self.dir.name, "h.sqlite")), "grevhome_key": KEY, "admin_key": ADMIN,
                   "models": {"main": {"url": f"http://127.0.0.1:{self.model.server_port}", "model": "inner", "key": "inner-key"}, "dead": {"url": "http://127.0.0.1:9", "model": "x"}}}
@@ -73,7 +73,7 @@ class ServerCase(unittest.TestCase):
 
     def test_stackchan_asks_over_mcp_and_the_linked_tablet_does_it(self):
         key = self.hub.store.add_device("sc", "SC", "stackchan", ["read", "write"])
-        self.assertEqual(["ask_home", "remember"], [t["name"] for t in self.call(0, "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, key)[1]["result"]["tools"]])
+        self.assertEqual(["ask_home", "confirm", "remember"], [t["name"] for t in self.call(0, "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, key)[1]["result"]["tools"]])
         def tablet():
             for _ in range(3):
                 if job := self.call(0, "/grevmind/v1/link/next", {"wait": 5}, KEY)[1]["job"]:
@@ -81,6 +81,17 @@ class ServerCase(unittest.TestCase):
         t = threading.Thread(target=tablet); t.start(); time.sleep(0.3)
         out = self.call(0, "/mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "ask_home", "arguments": {"request": "any milk?"}}}, key)[1]["result"]; t.join()
         said = json.loads(out["content"][0]["text"]); self.assertEqual(("done", "Milk: 2 in the fridge.", False), (said["status"], said["summary"], out["isError"]))
+
+    def test_a_question_with_the_tablets_own_id_is_one_request_with_its_real_ending(self):
+        FakeModel.replies = [says(call="add_to_list")]
+        self.call(0, "/v1/chat/completions", {"messages": [{"role": "user", "content": "[Saturday 26 December]\nwe need milk and what's on"}]}, KEY, {"X-GrevMind-Request": "abcdef123"})
+        done = {"id": "abcdef123", "text": "we need milk and what's on", "source": "agent", "reply": "Added milk.", "changes": ["Milk added"], "actions": [{"tool": "add_to_list", "arguments": {"item": "milk"}, "result": "Added milk.", "changed": True}]}
+        self.call(0, "/grevmind/v1/report", done, KEY); self.call(0, "/grevmind/v1/report", done, KEY)
+        rows = self.hub.store.rows("SELECT * FROM requests"); self.assertEqual([("Added milk.", "model", "done")], [(r["summary"], r["route"], r["status"]) for r in rows])
+        self.assertEqual(["received", "model_started", "model_finished", "finished", "reported", "tool", "finished"], [e["kind"] for e in self.hub.store.events_after(0)])
+
+    def test_with_no_research_set_up_it_says_so(self):
+        self.assertIn("can't be searched", self.call(0, "/grevmind/v1/research", {"query": "uk news today"}, KEY)[1]["text"])
 
     def test_the_control_centre_shows_only_what_was_recorded_and_live(self):
         self.sign_in(); self.assertEqual({}, self.call(1, "/api/overview")[1]["requests"])

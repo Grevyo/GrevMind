@@ -105,6 +105,25 @@ class MemoryCase(HubCase):
         self.memory.add("GH-1", "I take two sugars", "preference", "sugar"); new, _ = self.memory.add("GH-1", "I take no sugar", "preference", "sugar")
         self.assertTrue(self.memory.forget(new)); self.assertEqual([], self.store.rows("SELECT * FROM memories"))
 
+    def test_a_yes_does_that_one_thing_once_and_only_for_who_asked(self):
+        s, p = self.store, Pipeline(self.store); p.tablet.seen = time.time(); jobs = []
+        def ask(body, timeout):
+            jobs.append(body)
+            return {"reply": "Removed 'Dentist'.", "source": "grevos", "changes": ["gone"]} if body["kind"] == "do" else {"reply": "Shall I?", "source": "agent", "confirm": {"tool": "remove_calendar_event", "arguments": {"title": "Dentist"}}}
+        p.tablet.ask = ask; me, other = ({"id": n, "name": n, "permissions": ["read", "write"]} for n in ("a", "b"))
+        r = p.handle(me, "delete the dentist"); self.assertEqual(("needs_confirmation", []), (r["status"], r["changes"]))
+        self.assertEqual("refused", p.confirm(other, r["request_id"])["status"])
+        self.assertEqual("done", p.confirm(me, r["request_id"])["status"]); self.assertEqual("refused", p.confirm(me, r["request_id"])["status"])
+        self.assertEqual({"title": "Dentist"}, jobs[-1]["arguments"]); self.assertEqual(2, len(jobs))
+
+    def test_remember_to_is_a_reminder_and_forgetting_asks_which(self):
+        p, me = Pipeline(self.store), {"id": "a", "name": "a", "permissions": ["read", "write", "memory"]}
+        self.assertEqual("unavailable", p.handle(me, "remember to put the bins out")["status"])  # a job for the tablet, not a memory
+        for t in ("remember that Sam likes jazz", "remember Sam likes trains"): self.assertEqual("done", p.handle(me, t)["status"])
+        self.assertIn("jazz", p.handle(me, "what do you remember about us?")["summary"])
+        self.assertEqual("needs_answer", p.handle(me, "forget that Sam likes")["status"]); self.assertEqual("done", p.handle(me, "forget that Sam likes jazz")["status"])
+        self.assertEqual(["Sam likes trains"], [m["text"] for m in p.memory.visible(None)])
+
     def test_told_through_a_request(self):
         r = self.pipe.handle(self.device, "Remember that Ava is allergic to nuts")
         self.assertEqual(("done", "memory"), (r["status"], r["route"])); self.assertEqual("dietary", self.memory.visible(None)[0]["kind"])

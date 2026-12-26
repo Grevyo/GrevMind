@@ -1,8 +1,12 @@
 """The one way in: every device's request comes through here, is recorded as it goes, and gets a result made of what really happened."""
 import collections, json, queue, re, secrets, threading, time, urllib.error, urllib.request
-from .memory import FAMILY, Memory
+from .memory import FAMILY, Memory, words
 
-REMEMBER = re.compile(r"(?i)^\s*(?:please\s+)?remember\s+(?:that\s+)?(?P<what>.+)$")
+CALL = r"(?i)^\W*(?:(?:hey|ok|okay)\s+)?(?:grev(?:mind)?[,!]?\s+)?(?:(?:can|could)\s+you\s+)?(?:please\s+)?"
+REMEMBER = re.compile(CALL + r"remember\s+(?!to\b|when\b|the\s+time\b)(?:that\s+)?(?P<what>.+)$")
+FORGET = re.compile(CALL + r"forget\s+(?:that|about)\s+(?P<what>.+)$")
+RECALL = re.compile(CALL + r"what\s+do\s+you\s+(?:remember|know)\s+about\s+(?:me|us)\b")
+YES_WITHIN = 120
 DIET = re.compile(r"(?i)\b(allerg\w+|intoleran\w+|vegetarian|vegan|coeliac|gluten|halal|kosher|dairy[- ]free|diabetic)\b")
 LIKES = re.compile(r"(?i)\b(like|love|hate|prefer|favourite|don't like|can't stand)s?\b")
 
@@ -66,6 +70,7 @@ def answer(rid, status, summary, **more):
 
 class Pipeline:
     def __init__(self, store, research=None):
+        self.asked = {}  # things waiting for a yes: request id -> (device, until, the exact call)
         self.store, self.memory, self.tablet, self.limiter, self.research = store, Memory(store), Tablet(), Limiter(), research
 
     def handle(self, device, text, member=None, idem=None, history=None, dry=False):
@@ -100,15 +105,56 @@ class Pipeline:
             except ValueError as e: return answer(rid, "refused", str(e), route="memory")
             self.store.event(rid, "memory", {"outcome": outcome, "id": mid, "kind": kind, "for": member or FAMILY})
             return answer(rid, "done", f"I'll remember that {what}." if outcome != "kept" else "I already remember that.", route="memory", changes=[f"Memory {outcome}"] if outcome != "kept" else [])
+        if (f := FORGET.match(text)) or RECALL.match(text):
+            if "memory" not in may: return answer(rid, "refused", "This device isn't allowed to see what I remember.")
+            return self.forget(rid, f["what"].rstrip(".!?"), member, dry) if f else self.recall(rid, member)
         if "read" not in may: return answer(rid, "refused", "This device isn't allowed to ask about the house.")
         remembered = self.memory.relevant(member, text) if "memory" in may else []
         if remembered: self.store.event(rid, "memories", {"used": [{"id": x["id"], "text": x["text"]} for x in remembered]})
         self.store.event(rid, "sent", {"to": "Grev Home", "read_only": "write" not in may or dry})
-        done = self.tablet.ask({"kind": "ask", "request": rid, "text": text, "member": member, "history": history[-8:], "readOnly": "write" not in may or dry,
+        done = self.tablet.ask({"kind": "ask", "request": rid, "text": text, "member": member, "history": history[-8:], "readOnly": "write" not in may or dry, "dry": dry,
                                 "research": "research" in may, "remembered": [x["text"] for x in remembered]}, self.store.setting("tablet_timeout"))
+        return self.settle(rid, device, done)
+
+    def settle(self, rid, device, done):
+        """What the tablet said it did, as the result: nothing is added to it."""
         actions = done.get("actions") or []
         for a in actions: self.store.event(rid, "tool", a)
         source, said = done.get("source"), str(done.get("reply") or "")
         status = "failed" if source == "error" else "needs_answer" if said.rstrip().endswith("?") else "done"
+        if (c := done.get("confirm")) and c.get("tool"):
+            self.asked = {k: v for k, v in self.asked.items() if v[1] > time.time()}
+            self.asked[rid] = (device["id"], time.time() + YES_WITHIN, {"tool": c["tool"], "arguments": c.get("arguments") or {}})
+            self.store.event(rid, "needs_confirmation", {"tool": c["tool"], "arguments": c.get("arguments")})
+            return answer(rid, "needs_confirmation", said, route="model", actions=actions, changes=done.get("changes") or [], needs="confirmation")
         return answer(rid, status, said, route="no model" if source == "grevos" else "model", actions=actions, changes=done.get("changes") or [],
                       sources=done.get("sources") or [], needs="answer" if status == "needs_answer" else None)
+
+    def confirm(self, device, rid):
+        """A yes to one thing that was asked about: that exact call is made, once."""
+        device_id, until, call = self.asked.get(rid) or (None, 0, None)
+        if device_id != device["id"] or until < time.time() or "write" not in device["permissions"]:
+            return answer(rid, "refused", "There's nothing waiting for a yes, or it was too long ago. Nothing was changed.")
+        if self.asked.pop(rid, None) is None: return answer(rid, "refused", "That's been done already.")
+        self.store.event(rid, "confirmed", {"by": device["id"]})
+        try: result = self.settle(rid, device, self.tablet.ask({"kind": "do", "request": rid, **call}, self.store.setting("tablet_timeout")))
+        except Unavailable as e: result = answer(rid, "unavailable", str(e))
+        self.store.finish(rid, result["status"], result["route"], result["summary"], result)
+        return result
+
+    def recall(self, rid, member):
+        found = sorted(self.memory.visible(member), key=lambda m: m["updated"], reverse=True)
+        said = "; ".join(m["text"] for m in found[:8])
+        return answer(rid, "done", f"You've told me: {said}." + (f" And {len(found) - 8} more in the Control Centre." if len(found) > 8 else "") if found else "You haven't asked me to remember anything yet.", route="memory")
+
+    def forget(self, rid, what, member, dry):
+        wanted = words(what)
+        best = [m for m in self.memory.visible(member) if wanted and len(wanted & words(m["text"])) >= max(1, (len(wanted) + 1) // 2)]
+        if not best: return answer(rid, "done", "I don't remember anything like that, so nothing was forgotten.", route="memory")
+        exact = [m for m in best if words(m["text"]) == wanted]
+        if len(best) > 1 and len(exact) != 1:
+            return answer(rid, "needs_answer", "Which one: " + "; or ".join(m["text"] for m in best[:4]) + "?", route="memory", needs="answer")
+        one = (exact or best)[0]
+        if dry: return answer(rid, "planned", f"Would forget: {one['text']}.", route="memory")
+        self.memory.forget(one["id"]); self.store.event(rid, "memory", {"outcome": "forgotten", "id": one["id"]})
+        return answer(rid, "done", f"I've forgotten that {one['text']}.", route="memory", changes=["Memory forgotten"])
