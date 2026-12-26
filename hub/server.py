@@ -172,7 +172,8 @@ class Hub:
             self.store.run("UPDATE requests SET member=? WHERE id=?", b.get("member"), rid)
         self.store.event(rid, "reported", {"by": device["id"]})
         for a in (b.get("actions") or [])[:20]: self.store.event(rid, "tool", a)
-        status = b.get("status") if b.get("status") in ("done", "failed", "needs_answer", "refused") else "done"
+        said = b.get("outcome") or b.get("status")
+        status = said if said in ("done", "failed", "needs_answer", "refused") else "failed" if b.get("source") == "error" else "done"
         result = answer(rid, status, str(b.get("reply") or "")[:2000], route="model" if b.get("source") in ("agent", "error") else "no model", changes=(b.get("changes") or [])[:50], actions=(b.get("actions") or [])[:20], sources=(b.get("sources") or [])[:10])
         self.store.finish(rid, status, result["route"], result["summary"], result, b["ms"] if isinstance(b.get("ms"), int) else None)
         return rid
@@ -202,6 +203,11 @@ class Hub:
     def said(r):
         """Only what's to be said, and whether it was done, leaves the house."""
         out = {k: r[k] for k in ("request_id", "status", "summary", "needs", "warnings")} | {"sources": [s.get("url") for s in r["sources"] if isinstance(s, dict)]}
+        # So a robot can look the part. Xiaozhi's cloud usually takes about 1,024 bytes from a tool, so the answer is kept under that.
+        out["mood"] = "happy" if r["status"] in ("done", "answered") else "curious" if r["needs"] else "sorry"
+        size = lambda: len(json.dumps(out, ensure_ascii=False).encode())
+        while size() > 1000 and out["sources"]: out["sources"].pop()
+        while size() > 1000 and len(out["summary"]) > 40: out["summary"] = out["summary"][:int(len(out["summary"]) * 0.9)].rsplit(" ", 1)[0] + "…"
         return {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}], "isError": r["status"] in ("failed", "refused", "unavailable")}
 
     def research(self, device, b):

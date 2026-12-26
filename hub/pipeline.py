@@ -124,7 +124,7 @@ class Pipeline:
         actions = done.get("actions") or []
         for a in actions: self.store.event(rid, "tool", a)
         source, said = done.get("source"), str(done.get("reply") or "")
-        status = "failed" if source == "error" else "needs_answer" if said.rstrip().endswith("?") else "done"
+        status = done["outcome"] if done.get("outcome") in ("refused", "failed") else "failed" if source == "error" else "needs_answer" if said.rstrip().endswith("?") else "done"
         if (c := done.get("confirm")) and c.get("tool"):
             self.asked = {k: v for k, v in self.asked.items() if v[1] > time.time()}
             self.asked[rid] = (device["id"], time.time() + YES_WITHIN, {"tool": c["tool"], "arguments": c.get("arguments") or {}})
