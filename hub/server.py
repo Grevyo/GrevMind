@@ -1,5 +1,6 @@
 """GrevMind's two doors: the devices' API (with the models behind it, on the address Grev Home already uses) and the Control Centre, on its own port."""
-import hashlib, hmac, http.client, json, mimetypes, os, pathlib, re, secrets, shutil, socket, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
+import hashlib, hmac, http.client, json, mimetypes, os, pathlib, re, secrets, shutil, socket, sqlite3, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .pipeline import Pipeline, Unavailable, answer
 from .robots import Robots
@@ -23,13 +24,46 @@ MCP_TOOLS = [
 
 class Models:
     """The models behind GrevMind. The first is what every device sees as the model name it already has."""
-    def __init__(self, store, config): self.store, self.config, self.missed = store, config, {}
+    def __init__(self, store, config): self.store, self.config, self.missed, self.states, self.tries, self.trouble, self.turn = store, config, {}, {}, 0, None, threading.Lock()
 
     def watch(self, every=4):
         """Notices a model that's gone before anyone asks it something, so nobody waits for one that isn't there."""
         while True:
-            for name, up in self.health().items(): self.missed[name] = 0 if up else self.missed.get(name, 0) + 1
+            try:
+                for name, up in self.health().items(): self.missed[name] = 0 if up else 2 if self.states.get(name) else self.missed.get(name, 0) + 1
+                self.keep()
+            except sqlite3.ProgrammingError: return  # the record has been closed: it's stopping
+            except Exception as e: print("watching the models failed:", type(e).__name__, e, flush=True)
             time.sleep(every)
+
+    # ---- models that share one graphics card: only one is loaded at a time ("swap" in the config)
+    def swaps(self, name): return bool((self.config["models"].get(name) or {}).get("swap"))
+
+    def choose(self, name):
+        """Starts swapping to a model. Until it's loaded the backup answers, because this one counts as down."""
+        self.tries, self.trouble = 0, None
+        if not self.swaps(name) or self.states.get(name) == "loaded": return
+        for n in self.config["models"]:
+            if self.swaps(n): self.missed[n] = 2
+        self.states[name] = "loading"; self.load(name)
+
+    def load(self, name):
+        try:
+            conn, r = self.open(self.config["models"][name], "POST", "/models/load", json.dumps({"model": self.config["models"][name]["model"]}).encode(), 10)
+            with closing(conn): r.read()
+        except (OSError, http.client.HTTPException) as e: print("couldn't load", name, type(e).__name__, flush=True)
+
+    def keep(self):
+        """Loads the chosen model whenever it isn't there, after a restart say. One that won't load gives way to the usual one."""
+        with self.turn:
+            name = self.route()[0]
+            if self.states.get(name) == "loaded": self.tries = 0
+            elif self.states.get(name) == "unloaded":
+                self.tries += 1
+                if self.tries > 3 and name != "main":
+                    label = self.config["models"][name].get("label") or name; print(label, "wouldn't load", flush=True)
+                    self.store.set("routes", (self.store.setting("routes") or {}) | {"default": "main"}); self.choose("main"); self.trouble = f"{label} wouldn't load, so GrevMind went back to the usual model."
+                elif self.tries <= 3 or self.tries % 15 == 0: self.load(name)
 
     def down(self, name): return self.missed.get(name, 0) >= 2
 
@@ -61,13 +95,27 @@ class Models:
 
     def health(self):
         def check(name, m, out):
+            if m.get("swap"): return
             try:
                 with urllib.request.urlopen(m["url"] + "/health", timeout=2) as r: out[name] = r.status == 200
             except OSError: out[name] = False
         out, jobs = {}, []
         for n, m in self.config["models"].items(): jobs.append(threading.Thread(target=check, args=(n, m, out))); jobs[-1].start()
+        def shared(url, m):
+            try:
+                conn, r = self.open(m, "GET", "/models", None, 2)
+                with closing(conn): now = {x["id"]: x["status"]["value"] for x in json.loads(r.read())["data"]}
+            except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError): now = None
+            for n, x in self.config["models"].items():
+                if x.get("swap") and x["url"] == url: self.states[n] = now.get(x["model"], "missing") if now is not None else "off"; out[n] = self.states[n] == "loaded"
+        for url, m in {m["url"]: m for m in self.config["models"].values() if m.get("swap")}.items(): jobs.append(threading.Thread(target=shared, args=(url, m))); jobs[-1].start()
         for j in jobs: j.join()
-        return out
+        return {n: out.get(n, False) for n in self.config["models"]}
+
+    def listed(self):
+        """Every model, for the Control Centre."""
+        up = self.health()
+        return [{"name": n, "model": m.get("label") or m.get("model"), "where": m.get("where"), "about": m.get("about"), "swap": self.swaps(n), "running": up.get(n), "state": self.states.get(n)} for n, m in self.config["models"].items()]
 
 
 class Hub:
@@ -115,22 +163,23 @@ class Hub:
         fit = lambda m: json.dumps(m.get("options", {}) | body | {"model": m.get("model", body.get("model"))}).encode()
         sent = fit(model)
         self.store.event(rid, "model_started", {"model": name, "tools_offered": len(body.get("tools") or []), "messages": len(body.get("messages") or [])})
-        began, conn = time.time(), None
+        began, conn, early = time.time(), None, None
         try:
             try:
                 if self.models.down(name): raise OSError("it isn't running")
                 conn, reply = self.models.open(model, "POST", "/v1/chat/completions", sent, timeout)
                 if reply.status >= 500: raise OSError(f"answered {reply.status}")
+                if reply.status == 400 and model.get("swap") and b"not loaded" in (early := reply.read()): raise OSError("another model is loaded")
             except (OSError, http.client.HTTPException) as e:
                 self.store.event(rid, "model_failed", {"model": name, "error": f"{type(e).__name__}: {e}"})
                 other = self.models.fallback(name)
                 if not other or isinstance(e, TimeoutError): raise
-                name, model = other
+                name, model = other; early = None
                 if self.models.down(name): raise OSError("the backup isn't running either")
                 self.store.event(rid, "model_started", {"model": name, "fallback": True})
                 conn, reply = self.models.open(model, "POST", "/v1/chat/completions", fit(model), timeout)
             if stream and reply.status == 200: return self.stream(handler, reply, rid, name, began, own)
-            data = reply.read()
+            data = reply.read() if early is None else early
         except (OSError, http.client.HTTPException) as e:
             if own: self.store.finish(rid, "failed", "model", "The AI model didn't answer.", {"error": str(e)})
             return handler.send(502, {"error": {"message": "GrevMind's AI model didn't answer.", "type": "model_unavailable"}})
@@ -249,9 +298,9 @@ class Hub:
         at = lambda q: times[min(len(times) - 1, int(len(times) * q))] if times else None
         count = {r["status"]: r["n"] for r in s.rows("SELECT status, COUNT(*) n FROM requests WHERE at>? AND dry=0 GROUP BY status", day)}
         routes = {r["route"] or "none": r["n"] for r in s.rows("SELECT route, COUNT(*) n FROM requests WHERE at>? AND dry=0 GROUP BY route", day)}
-        health = self.models.health(); t = self.pipeline.tablet
+        listed = self.models.listed(); chosen = self.models.route()[0]; t = self.pipeline.tablet
         return {"started": STARTED, "version": self.config.get("version", "dev"), "requests": count, "routes": routes, "median_ms": at(0.5), "p95_ms": at(0.95),
-                "models": [{"name": n, "model": m.get("label") or m.get("model"), "where": m.get("where"), "running": health.get(n)} for n, m in self.config["models"].items()],
+                "models": [m for m in listed if not m["swap"] or m["running"] or m["name"] == chosen],
                 "routing": s.setting("routes"), "tablet": {"online": t.online, "seen": t.seen or None, "about": t.about},
                 "errors": s.rows("SELECT id,at,device,text,summary,status FROM requests WHERE status IN ('failed','unavailable','interrupted') ORDER BY at DESC LIMIT 8"),
                 "active": s.rows("SELECT id,at,device,text FROM requests WHERE status='working' ORDER BY at"), "machine": machine(), "devices": self.devices(), "services": self.reachable(), "hours": self.hours()}
@@ -441,8 +490,7 @@ class ControlDoor(Base):
         if what == "memories": return self.send(200, s.rows("SELECT * FROM memories WHERE replaced_by IS NULL ORDER BY updated DESC"), (("Content-Disposition", "attachment; filename=grevmind-memories.json"),) if q.get("export") else ())
         if what == "devices": return self.send(200, hub.devices())
         if what == "models": 
-            up = hub.models.health()
-            return self.send(200, {"models": [{"name": n, "model": m.get("label") or m.get("model"), "where": m.get("where"), "running": up.get(n), "check": s.setting("check:" + n)} for n, m in hub.config["models"].items()], "routes": s.setting("routes"), "benchmarks": benchmarks(hub.config)})
+            return self.send(200, {"models": [m | {"check": s.setting("check:" + m["name"])} for m in hub.models.listed()], "chosen": hub.models.route()[0], "trouble": hub.models.trouble, "routes": {"fallback": hub.config.get("fallback")} | s.setting("routes"), "benchmarks": benchmarks(hub.config)})
         if what == "backups": return self.send(200, {"backups": s.backups(hub.config["backups"]) if hub.config.get("backups") else [], "version": hub.config.get("version", "dev"), "database": s.row("SELECT COUNT(*) n FROM requests")["n"]})
         if what == "settings": return self.send(200, {k: s.setting(k) for k in ("retention_days", "keep_words", "model_timeout", "tablet_timeout", "rate_per_minute")})
         if what == "live": return self.live(s, q)
@@ -460,6 +508,34 @@ class ControlDoor(Base):
             if time.time() - quiet > 15: self.wfile.write(b": still here\n\n"); quiet = time.time()
             self.wfile.flush()
             with s.changed: s.changed.wait(5)
+
+    def chat(self, hub, b):
+        """A plain conversation with the model itself: it's told nothing about the house, can't do anything, and none of it is kept."""
+        said = b.get("messages")
+        if not isinstance(said, list) or not said or any(not isinstance(m, dict) or m.get("role") not in ("user", "assistant") or not isinstance(m.get("content"), str) for m in said) or said[-1]["role"] != "user": raise ValueError("Write something first.")
+        room, kept = 15000, []  # about 5,000 tokens of the 8,192 there are, so there's room for an answer
+        for m in reversed(said):
+            room -= len(m["content"])
+            if room < 0: break
+            kept.insert(0, {"role": m["role"], "content": m["content"]})
+        if not kept: raise ValueError("That's too long for these models. Send a shorter piece.")
+        while kept[0]["role"] != "user": kept.pop(0)
+        ask = {"messages": [{"role": "system", "content": "You are a helpful assistant. Answer in British English. Put code in fenced blocks and say which language it is. Say so when you aren't sure."}, *kept],
+               "stream": True, "max_tokens": 2500, "temperature": 0.6, "top_p": 0.95, "chat_template_kwargs": {"enable_thinking": False}}
+        name, model = hub.models.route(); conn = reply = None
+        for name, model in [x for x in ((name, model), hub.models.fallback(name)) if x]:
+            if hub.models.down(name): continue
+            try: conn, reply = hub.models.open(model, "POST", "/v1/chat/completions", json.dumps(ask | {"model": model.get("model")}).encode(), hub.store.setting("model_timeout"))
+            except (OSError, http.client.HTTPException): continue
+            if reply.status == 200: break
+            conn.close(); conn = None
+        if not conn: return self.send(502, {"error": "No model answered. If one is loading, try again in half a minute."})
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store"); self.send_header("Connection", "close"); self.end_headers(); self.close_connection = True
+        try:
+            self.wfile.write(f"data: {json.dumps({'by': model.get('label') or name})}\n\n".encode()); self.wfile.flush()
+            while line := reply.readline(): self.wfile.write(line); self.wfile.flush()
+        except (OSError, http.client.HTTPException): pass  # closing the line below stops the model too
+        finally: conn.close()
 
     def change(self, hub, what, b):
         s = hub.store
@@ -512,7 +588,10 @@ class ControlDoor(Base):
             hub.bridge(b["id"]).stop(); s.run("DELETE FROM settings WHERE key=?", "bridge:" + b["id"]); s.run("DELETE FROM devices WHERE id=?", b["id"]); return self.send(200, {"removed": True})
         if what == "routes":
             if any(v and v not in hub.config["models"] for v in b.values()) or not b.get("default"): raise ValueError("Choose a model that's set up.")
-            s.set("routes", {k: v for k, v in b.items() if k in ("default", "fallback") and v}); return self.send(200, s.setting("routes"))
+            if b.get("fallback") and hub.models.swaps(b["fallback"]): raise ValueError("The backup has to be a model that's always loaded.")
+            with hub.models.turn: s.set("routes", {k: v for k, v in b.items() if k in ("default", "fallback") and v}); hub.models.choose(b["default"])
+            return self.send(200, s.setting("routes"))
+        if what == "chat": return self.chat(hub, b)
         if what == "settings":
             limits = {"retention_days": (1, 3650), "model_timeout": (10, 600), "tablet_timeout": (5, 600), "rate_per_minute": (1, 600)}
             for k, v in b.items():

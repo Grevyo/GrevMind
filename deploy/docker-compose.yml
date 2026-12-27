@@ -54,8 +54,9 @@ services:
     volumes:
       - {type: bind, source: /media/SSD-SanDisk/GrevMind/models/gguf/home, target: /models, read_only: true}
     entrypoint: ["/opt/llama/llama-server"]
-    command: ["--model", "/models/Qwen3.5-4B-Q4_K_M.gguf", "--alias", "gm-home-1", "--host", "0.0.0.0", "--port", "8080", "--ctx-size", "8192", "--parallel", "1",
-              "--n-gpu-layers", "99", "--cache-prompt", "--jinja", "--reasoning-budget", "0", "--no-webui"]
+    # Several models, one loaded at a time. The hub loads whichever is chosen in the Control Centre; nothing else can.
+    command: ["--host", "0.0.0.0", "--port", "8080", "--models-preset", "/models.ini", "--models-max", "1", "--no-models-autoload", "--no-webui"]
+    configs: [{source: models, target: /models.ini}]
     networks: [grevmind]
     healthcheck:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q ok <&3"]
@@ -99,6 +100,31 @@ services:
       - {type: bind, source: /media/SSD-SanDisk/GrevMind/research/searxng-cache, target: /var/cache/searxng}
     networks: [grevmind]
     logging: {driver: local, options: {max-size: 10m, max-file: "3"}}
+configs:
+  models:
+    content: |
+      version = 1
+      [*]
+      ctx-size = 8192
+      parallel = 1
+      n-gpu-layers = 99
+      cache-prompt = true
+      jinja = true
+      reasoning-budget = 0
+      [gm-home-1]
+      model = /models/Qwen3.5-4B-Q4_K_M.gguf
+      [qwen-heretic]
+      model = /models/Qwen3.5-4B-heretic-2.0.Q4_K_M.gguf
+      [nanbeige]
+      model = /models/Nanbeige4.3-3B-Q4_K_M.gguf
+      flash-attn = on
+      cache-type-k = q8_0
+      cache-type-v = q8_0
+      [nanbeige-free]
+      model = /models/Nanbeige4.3-Abliterated-Q4_K_M.gguf
+      flash-attn = on
+      cache-type-k = q8_0
+      cache-type-v = q8_0
 networks:
   grevmind: {external: true, name: grevmind_default}
 x-casaos:

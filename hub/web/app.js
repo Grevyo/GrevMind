@@ -1,6 +1,6 @@
 "use strict";
 const main = document.querySelector("main"), nav = document.querySelector("nav"), liveBox = document.querySelector(".live");
-const PAGES = [["overview", "Overview"], ["live", "Live"], ["requests", "Requests"], ["models", "Models"], ["memory", "Memory"], ["devices", "Devices"], ["try", "Try it"], ["settings", "Settings"]];
+const PAGES = [["overview", "Overview"], ["live", "Live"], ["requests", "Requests"], ["models", "Models"], ["chat", "Chat"], ["memory", "Memory"], ["devices", "Devices"], ["try", "Try it"], ["settings", "Settings"]];
 const h = (tag, props = {}, ...kids) => {
   const [name, ...cls] = tag.split("."), e = document.createElement(name || "div");
   if (cls.length) e.className = cls.join(" ");
@@ -23,6 +23,9 @@ const STATUS = { done: ["good", "Done"], needs_answer: ["warn", "Asked back"], n
 const state = (kind, text) => h("span.state", {}, h("i" + (kind ? "." + kind : "")), text);
 const status = s => state(...(STATUS[s] || ["", s]));
 const running = (ok, yes = "Running", no = "Not running") => state(ok ? "good" : "bad", ok ? yes : no);
+const talk = [];  // the Chat page's conversation: only in this tab, gone when it's closed
+// The page isn't on https, where browsers keep the newer way of copying to themselves.
+const copy = text => { const t = h("textarea", { value: text }); document.body.append(t); t.select(); const ok = document.execCommand("copy"); t.remove(); say(ok ? "Copied." : "Select it and copy it by hand."); };
 const card = (title, ...kids) => h("section.card", {}, title && h("h2", {}, title), ...kids);
 const row = (left, right) => h("div.row", {}, h("div.grow", {}, left), h("div.end", {}, right));
 const field = (label, input, cls = "") => h("label" + cls, {}, label, input);
@@ -72,14 +75,41 @@ const views = {
     await load();
   },
   async models() {
-    const m = await api("models"), names = m.models.map(x => [x.name, x.model]), use = select({}, names, m.routes.default), back = select({}, [["", "None"], ...names], m.routes.fallback || "");
+    const m = await api("models"), back = select({}, [...(m.routes.fallback ? [] : [["", "None"]]), ...m.models.filter(x => !x.swap).map(x => [x.name, x.model])], m.routes.fallback || ""), mine = page;
+    const loading = m.models.some(x => x.name === m.chosen && x.swap && !x.running), set = v => api("routes", { default: m.chosen, fallback: back.value, ...v });
+    if (loading) setTimeout(() => mine === page && route(), 3000);
+    const now = x => x.name === m.chosen ? x.running ? state("good", "In use") : x.swap ? state("warn", x.state === "off" ? "Not running" : "Loading…") : running(false) : x.swap ? state(x.running ? "good" : "", x.running ? "Loaded" : "Not loaded") : running(x.running, "Standing by");
     const b = m.benchmarks, pct = x => x == null ? "–" : Math.round(100 * x) + "%";
     show("Models", "Most requests need no model at all. The rest go to the one chosen here.",
-      h("div.grid", {}, card("Which model answers", h("form", { onsubmit: act(async () => { await api("routes", { default: use.value, fallback: back.value }); say("Saved. The next request uses it."); }) }, field("Usual model", use), field("If it can't be reached", back), h("button.main", {}, "Save"))),
-        m.models.map(x => card(x.model, h("p.dim", {}, x.where || ""), row("Now", running(x.running)), x.check ? [row(`Quick check, ${when(x.check.at)}`, x.check.running ? `${x.check.results.length} of ${x.check.of}…` : `${x.check.results.filter(r => r.ok).length} of ${x.check.of} right`), x.check.results.filter(r => !r.ok).map(r => row([r.text, h("div.dim", {}, `Wanted ${r.wanted}, chose ${r.chose.join(", ") || "nothing"}`)], ms(r.ms)))] : "",
-          h("button", { disabled: !x.running, onclick: act(async () => { await api("models/check", { model: x.name }); say("Checking with a few rehearsed questions."); setTimeout(route, 4000); }) }, "Quick check")))),
+      m.trouble ? h("p", { role: "alert" }, state("bad", m.trouble)) : "",
+      h("div.grid", {}, m.models.map(x => card(x.model, h("p.dim", {}, [x.about, x.where].filter(Boolean).join(" ")), row("Now", now(x)), x.check ? [row(`Quick check, ${when(x.check.at)}`, x.check.running ? `${x.check.results.length} of ${x.check.of}…` : `${x.check.results.filter(r => r.ok).length} of ${x.check.of} right`), x.check.results.filter(r => !r.ok).map(r => row([r.text, h("div.dim", {}, `Wanted ${r.wanted}, chose ${r.chose.join(", ") || "nothing"}`)], ms(r.ms)))] : "",
+          h("div.bar", {}, x.name === m.chosen ? "" : h("button.main", { onclick: act(async () => { await set({ default: x.name }); say(x.swap ? `Loading ${x.model}. It takes about half a minute, and the backup answers until then.` : `${x.model} answers from now on.`); route(); }) }, "Use this one"), h("button", { disabled: !x.running, onclick: act(async () => { await api("models/check", { model: x.name }); say("Checking with a few rehearsed questions."); setTimeout(route, 4000); }) }, "Quick check"))))),
+      card("If the model in use can't be reached", h("form", { onsubmit: act(async () => { await set({}); say("Saved."); }) }, field("This one answers instead", back), h("button.main", {}, "Save")), h("p.dim", {}, "The tablet, the Dots and the Chat page all use the model that's in use. Only one fits on the P2000 at a time.")),
       card("Benchmark", b ? [h("p.dim", {}, b.note), h("div.scroll", {}, h("table", {}, h("thead", {}, h("tr", {}, ["Rank", "Model", "Right with GrevMind", "Right on its own", "Right tool", "Unasked changes", "Said done when it wasn't", "Usual time", "Slowest 1 in 20", "Speed", "GPU memory", "Verdict"].map((t, i) => h(i > 1 && i < 11 ? "th.n" : "th", {}, t)))),
         h("tbody", {}, b.models.map((x, i) => h("tr", {}, h("td", {}, i + 1), h("td", {}, x.model, h("div.dim", {}, x.detail || "")), [pct(x.hybrid), pct(x.direct), pct(x.tool), x.extra ?? "–", x.false_claims ?? "–", x.median == null ? "–" : x.median.toFixed(1) + " s", x.p95 == null ? "–" : x.p95.toFixed(1) + " s", x.tps == null ? "–" : Math.round(x.tps) + "/s", x.vram == null ? "–" : (x.vram / 1024).toFixed(1) + " GB"].map(t => h("td.n", {}, t)), h("td", {}, x.verdict || ""))))))] : h("p.empty", {}, "No benchmark results have been saved yet.")));
+  },
+  async chat() {
+    const m = await api("models"), log = h("div"), text = h("textarea", { required: true, rows: 4, maxLength: 14000, placeholder: "Write a Python script that renames my photos by date" }), send = h("button.main", {}, "Send"), stop = h("button", { type: "button", hidden: true, onclick: () => halt?.abort() }, "Stop");
+    const now = m.models.find(x => x.name === m.chosen); let halt;
+    const parts = said => said.split(/^```/m).map((p, i) => { if (i % 2 === 0) return p.trim() ? h("p.said", {}, p.trim()) : ""; const cut = p.indexOf("\n"), code = cut < 0 ? "" : p.slice(cut + 1).replace(/\n$/, "");
+      return h("div.code", {}, h("div.row", {}, h("div.grow.dim", {}, (cut < 0 ? p : p.slice(0, cut)).trim() || "code"), h("button", { type: "button", onclick: () => copy(code) }, "Copy")), h("pre", {}, code)); });
+    const draw = () => log.replaceChildren(...talk.map(t => h("section.card" + (t.role === "user" ? ".me" : ""), {}, h("h2", {}, t.role === "user" ? "You" : t.by || "GrevMind"), t.role === "user" ? h("p.said", {}, t.content) : t.content ? parts(t.content) : h("p.dim", {}, "Thinking…"), t.note ? h("p.dim", {}, t.note) : "")));
+    const ask = async () => {
+      const mineNow = page; talk.push({ role: "user", content: text.value }); const sent = talk.filter(t => t.content).map(({ role, content }) => ({ role, content })), a = { role: "assistant", content: "" }; talk.push(a); text.value = ""; stop.hidden = false; draw(); halt = new AbortController();
+      try {
+        const r = await fetch("/api/chat", { method: "POST", signal: halt.signal, headers: { "Content-Type": "application/json", "X-GrevMind": "1" }, body: JSON.stringify({ messages: sent }) });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "That didn't work.");
+        const reader = r.body.pipeThrough(new TextDecoderStream()).getReader(); let left = "", ended;
+        for (;;) { const { done, value } = await reader.read(); if (done) break; left += value; const lines = left.split("\n"); left = lines.pop();
+          for (const l of lines) { if (!l.startsWith("data: {")) continue; const d = JSON.parse(l.slice(6)); if (d.by) a.by = d.by; const c = d.choices?.[0]; if (c?.delta?.content) a.content += c.delta.content; if (c?.finish_reason) ended = c.finish_reason; }
+          if (mineNow === page) draw(); }
+        if (ended === "length") a.note = "It ran out of room. Ask it to carry on."; else if (!ended) a.note = "This was cut off.";
+      } catch (e) { a.note = e.name === "AbortError" ? "Stopped." : e.message; } finally { stop.hidden = true; if (mineNow === page) draw(); }
+    };
+    show("Chat", "Talk straight to the model, for code and general questions. It knows nothing about the house and can't change anything.",
+      h("p.dim", {}, "In use: ", now?.model || m.chosen, now?.running ? "" : " (loading, so the backup answers)", ". ", h("a", { href: "#models" }, "Change it"), ". Nothing here is kept, and the tablet and Dots wait their turn while it's writing."),
+      log, h("form", { onsubmit: act(ask) }, field("Message", text, ".wide"), send, stop, h("button", { type: "button", onclick: () => { halt?.abort(); talk.length = 0; draw(); } }, "Start again")));
+    text.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!send.disabled) text.form.requestSubmit(send); } }); draw(); text.focus();
   },
   async memory() {
     const [all, people] = [await api("memories"), {}]; const list = h("div"), q = h("input", { type: "search", oninput: () => draw() }), text = h("input", { required: true, maxLength: 400 }), owner = h("input", { placeholder: "Everyone" }), kind = select({}, [["fact", "Fact"], ["preference", "Preference"], ["dietary", "Food or allergy"], ["routine", "Routine"], ["device", "Device"]]);
@@ -100,9 +130,9 @@ const views = {
       card("Add a device", h("form", { onsubmit: act(async e => { const r = await api("devices/add", { name: name.value, kind: kind.value, permissions: picked(e.target) }); result.replaceChildren(h("p", {}, "Added. This key is only shown now, so copy it into the device:"), h("pre", {}, r.key), h("button", { onclick: route }, "I've copied it")); }) }, field("Name", name), field("Kind", kind), ticks("", ["read"]), h("button.main", {}, "Add")), result));
   },
   async try(id) {
-    const [m, devices] = [await api("models"), await api("devices")], out = h("div"), text = h("input", { required: true, maxLength: 2000, placeholder: "Have we got any milk left?" }), as = select({}, [["", "Everything allowed"], ...devices.filter(d => d.kind !== "grevhome").map(d => [d.id, "As " + d.name])], id), how = select({}, [["", "As usual"], ...m.models.map(x => ["model:" + x.name, "Only " + x.model]), ...(m.models.length > 1 ? [["all", "Compare every model"]] : [])]);
+    const [m, devices] = [await api("models"), await api("devices")], ready = m.models.filter(x => x.running), out = h("div"), text = h("input", { required: true, maxLength: 2000, placeholder: "Have we got any milk left?" }), as = select({}, [["", "Everything allowed"], ...devices.filter(d => d.kind !== "grevhome").map(d => [d.id, "As " + d.name])], id), how = select({}, [["", "As usual"], ...ready.map(x => ["model:" + x.name, "Only " + x.model]), ...(ready.length > 1 ? [["all", "Compare every model"]] : [])]);
     show("Try it", "A rehearsal: it looks things up for real, but nothing at home is changed.",
-      h("form", { onsubmit: act(async () => { const runs = how.value === "all" ? m.models.map(x => [x.model, { direct: true, model: x.name }]) : how.value ? [[how.selectedOptions[0].text, { direct: true, model: how.value.slice(6) }]] : [["As usual", {}]]; out.replaceChildren(h("p.empty", {}, "Working…")); const cards = [];
+      h("form", { onsubmit: act(async () => { const runs = how.value === "all" ? ready.map(x => [x.model, { direct: true, model: x.name }]) : how.value ? [[how.selectedOptions[0].text, { direct: true, model: how.value.slice(6) }]] : [["As usual", {}]]; out.replaceChildren(h("p.empty", {}, "Working…")); const cards = [];
         for (const [name, extra] of runs) { const began = performance.now(), r = await api("ask", { text: text.value, device: as.value, ...extra }), full = await api("requests/" + r.request_id); cards.push(card(name, h("p", {}, r.summary), row("Result", status(r.status)), row("Time", ms(Math.round(performance.now() - began))), steps(full))); out.replaceChildren(h("div.grid", {}, cards)); } }) },
         field("Ask", text, ".wide"), field("As", as), field("How", how), h("button.main", {}, "Rehearse")), out); text.focus();
   },

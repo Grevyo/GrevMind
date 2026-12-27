@@ -12,7 +12,7 @@ Never forward port 1234 or 8897 on the router.
 ## What runs
 
 - `grevmind-hub`: takes every request, keeps the history and serves the Control Centre.
-- `grevmind-main`: the model, on the P2000. It has no port of its own.
+- `grevmind-main`: the models, on the P2000. It has no port of its own. It knows several (the list is at the end of `docker-compose.yml`, and their names for the Control Centre are in `config.json`) but only one is loaded at a time: the one chosen under Models in the Control Centre. Swapping takes about half a minute, and the backup answers meanwhile. A model that won't load gives way to the usual one.
 - `grevmind-home-1`: the model from before, on the K2200. It answers if the main one is down.
 - `grevmind-hub-research`, `grevmind-hub-search`: web searches.
 
@@ -37,7 +37,7 @@ A new version is a folder holding `hub`, `config.json`, `benchmarks.json` and `d
 
 ## Tests
 
-- `python -m unittest tests.test_hub tests.test_hub_server tests.test_hub_devices`
+- `python -m unittest tests.test_hub tests.test_hub_server tests.test_hub_devices tests.test_hub_models`
 - `python offline/stackchan.py <grevos-agent.exe>`: a pretend StackChan through to a made-up home.
 - `sh offline/run.sh <folder> <model file>`, on GrevZima: wake word to spoken answer on a network with no internet.
 - `python benchmark/all.py <grevos-agent.exe> <results folder> <models...>`, then `benchmark/summary.py`.
