@@ -12,8 +12,8 @@ Never forward port 1234 or 8897 on the router.
 ## What runs
 
 - `grevmind-hub`: takes every request, keeps the history and serves the Control Centre.
-- `grevmind-main`: the models, on the P2000. It has no port of its own. It knows several (the list is at the end of `docker-compose.yml`, and their names for the Control Centre are in `config.json`) but only one is loaded at a time: the one chosen under Models in the Control Centre. Swapping takes about half a minute, and the backup answers meanwhile. A model that won't load gives way to the usual one.
-- `grevmind-home-1`: the model from before, on the K2200. It answers if the main one is down.
+- `grevmind-main`: the models, on the P2000. It has no port of its own. It knows several (the list is at the end of `docker-compose.yml`, and their names for the Control Centre are in `config.json`) but only one is loaded at a time: the one chosen under Models in the Control Centre. Swapping takes about half a minute, and requests wait for it. A model that won't load gives way to the usual one.
+- `grevmind-home-1`: the model from before, on the K2200. It answers if the main one is down. It gives its graphics memory back after two minutes without a question (`--sleep-idle-seconds` in `home-1/compose.yaml`), so it's only loaded when it's needed; waking takes about 20 seconds.
 - `grevmind-hub-research`, `grevmind-hub-search`: web searches.
 
 The wake word, speech and voice services aren't part of this app and are unchanged.

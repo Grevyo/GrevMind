@@ -56,12 +56,13 @@ class Swapping(unittest.TestCase):
     def says(self): return self.call(0, "/v1/chat/completions", {"model": "gm-home-1", "messages": [{"role": "user", "content": "hello"}]})[1]["choices"][0]["message"]["content"]
     def models(self): return {m["name"]: m for m in self.call(1, "/api/models")[1]["models"]}
 
-    def test_the_backup_answers_while_a_model_loads_and_then_the_new_one_does(self):
+    def test_a_request_during_a_swap_waits_for_the_new_model_and_leaves_the_backup_asleep(self):
         self.assertEqual("From gm-home-1.", self.says())
         self.assertEqual(200, self.call(1, "/api/routes", {"default": "coder", "fallback": "backup"})[0])
-        self.assertEqual("From the backup.", self.says()); self.assertEqual("loading", self.models()["coder"]["state"])
-        self.card.loaded, self.card.coming = "coder", None; self.look()
-        self.assertEqual("From coder.", self.says()); self.assertEqual(["coder"], self.card.asked)
+        self.assertEqual("loading", self.models()["coder"]["state"])
+        def arrive(): self.card.loaded, self.card.coming = "coder", None; self.look()
+        threading.Timer(0.6, arrive).start(); began = time.time()
+        self.assertEqual("From coder.", self.says()); self.assertGreater(time.time() - began, 0.4); self.assertEqual(["coder"], self.card.asked); self.assertEqual([], self.spare.seen)
         self.assertEqual("coder", self.call(1, "/api/models")[1]["chosen"]); self.assertFalse(self.models()["main"]["running"])
 
     def test_a_swap_nobody_noticed_still_gets_an_answer(self):
@@ -75,6 +76,9 @@ class Swapping(unittest.TestCase):
         for _ in range(4): self.look()
         self.assertEqual("gm-home-1", self.card.asked[-1]); now = self.call(1, "/api/models")[1]
         self.assertEqual("main", now["chosen"]); self.assertIn("Coder wouldn't load", now["trouble"]); self.assertEqual("backup", now["routes"]["fallback"])
+
+    def test_the_backup_steps_in_when_nothing_is_coming(self):
+        self.card.names = (); self.card.loaded = None; self.look(); began = time.time(); self.assertEqual("From the backup.", self.says()); self.assertLess(time.time() - began, 3)
 
     def test_a_model_that_swaps_cant_be_the_backup(self):
         self.assertEqual(400, self.call(1, "/api/routes", {"default": "main", "fallback": "coder"})[0]); self.assertEqual([], self.card.asked)

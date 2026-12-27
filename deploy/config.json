@@ -6,7 +6,7 @@
     "qwen-heretic": {"url": "http://grevmind-main:8080", "model": "qwen-heretic", "swap": true, "label": "Qwen3.5 4B Heretic", "about": "The same model with its refusals removed.", "where": "Quadro P2000."},
     "nanbeige": {"url": "http://grevmind-main:8080", "model": "nanbeige", "swap": true, "label": "Nanbeige 4.3 3B", "about": "Made for tools and code. Several times slower.", "where": "Quadro P2000."},
     "nanbeige-free": {"url": "http://grevmind-main:8080", "model": "nanbeige-free", "swap": true, "label": "Nanbeige 4.3 3B Abliterated", "about": "The same model with its refusals removed.", "where": "Quadro P2000."},
-    "backup": {"url": "http://grevmind-home-1:8080", "model": "gm-home-1", "label": "Qwen3.5 4B (backup)", "where": "Quadro K2200.", "key_file": "/run/grevhome.key"}
+    "backup": {"url": "http://grevmind-home-1:8080", "model": "gm-home-1", "label": "Qwen3.5 4B (backup)", "about": "Only loads if the one in use fails.", "where": "Quadro K2200.", "key_file": "/run/grevhome.key"}
   },
   "fallback": "backup",
   "research": {"url": "http://grevmind-hub-research:8003", "key_file": "/run/research.key"},

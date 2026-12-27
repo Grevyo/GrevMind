@@ -40,12 +40,22 @@ class Models:
     def swaps(self, name): return bool((self.config["models"].get(name) or {}).get("swap"))
 
     def choose(self, name):
-        """Starts swapping to a model. Until it's loaded the backup answers, because this one counts as down."""
+        """Starts swapping to a model. Requests wait for it."""
         self.tries, self.trouble = 0, None
         if not self.swaps(name) or self.states.get(name) == "loaded": return
         for n in self.config["models"]:
             if self.swaps(n): self.missed[n] = 2
         self.states[name] = "loading"; self.load(name)
+
+    def settled(self, most=60):
+        """Waits for a model that's on its way in, so a swap doesn't wake the backup. One that isn't coming isn't waited for."""
+        end = time.time() + most
+        while time.time() < end:
+            name = self.route()[0]
+            if not self.swaps(name) or self.tries > 3 or self.states.get(name) not in ("loading", "unloaded"): break
+            time.sleep(0.2)
+        if self.states.get(name) == "loaded": self.missed[name] = 0
+        return self.route()
 
     def load(self, name):
         try:
@@ -158,7 +168,7 @@ class Hub:
         if not isinstance(body, dict): raise ValueError("Expected an object")
         rid, own = self.request_for(device, body, handler.headers.get("X-GrevMind-Request"))
         chosen = self.pipeline.models.get(rid)
-        name, model = (chosen, self.config["models"][chosen]) if chosen in self.config["models"] else self.models.route(handler.headers.get("X-GrevMind-Task", "default"))
+        name, model = (chosen, self.config["models"][chosen]) if chosen in self.config["models"] else self.models.settled()
         timeout, stream = self.store.setting("model_timeout"), bool(body.get("stream"))
         fit = lambda m: json.dumps(m.get("options", {}) | body | {"model": m.get("model", body.get("model"))}).encode()
         sent = fit(model)
@@ -522,7 +532,7 @@ class ControlDoor(Base):
         while kept[0]["role"] != "user": kept.pop(0)
         ask = {"messages": [{"role": "system", "content": "You are a helpful assistant. Answer in British English. Put code in fenced blocks and say which language it is. Say so when you aren't sure."}, *kept],
                "stream": True, "max_tokens": 2500, "temperature": 0.6, "top_p": 0.95, "chat_template_kwargs": {"enable_thinking": False}}
-        name, model = hub.models.route(); conn = reply = None
+        name, model = hub.models.settled(); conn = reply = None
         for name, model in [x for x in ((name, model), hub.models.fallback(name)) if x]:
             if hub.models.down(name): continue
             try: conn, reply = hub.models.open(model, "POST", "/v1/chat/completions", json.dumps(ask | {"model": model.get("model")}).encode(), hub.store.setting("model_timeout"))
