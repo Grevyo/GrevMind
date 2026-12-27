@@ -68,7 +68,7 @@ class Models:
         with self.turn:
             name = self.route()[0]
             if self.states.get(name) == "loaded": self.tries = 0
-            elif self.states.get(name) == "unloaded":
+            elif self.states.get(name) == "unloaded" and "loading" not in self.states.values():  # one at a time: another on its way in goes first
                 self.tries += 1
                 if self.tries > 3 and name != "main":
                     label = self.config["models"][name].get("label") or name; print(label, "wouldn't load", flush=True)

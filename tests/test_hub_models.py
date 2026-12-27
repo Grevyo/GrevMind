@@ -18,6 +18,7 @@ class Card(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         c, b = self.server, json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/models/load":
+            if c.coming: return self.out(500, {"error": {"code": 500, "message": "model limit reached, try again later"}})
             c.asked.append(b["model"]); c.loaded = None; c.coming = None if b["model"] in c.broken else b["model"]
             return self.out(200, {"success": True})
         c.seen.append(b)
@@ -67,6 +68,13 @@ class Swapping(unittest.TestCase):
 
     def test_a_swap_nobody_noticed_still_gets_an_answer(self):
         self.card.loaded = None; self.assertEqual("From the backup.", self.says())
+
+    def test_changing_your_mind_while_one_is_loading_still_gets_the_new_one(self):
+        self.card.loaded, self.card.coming = None, "gm-home-1"; self.look()
+        self.call(1, "/api/routes", {"default": "coder", "fallback": "backup"})
+        for _ in range(6): self.look()
+        self.assertEqual("coder", self.call(1, "/api/models")[1]["chosen"]); self.assertEqual([], self.card.asked)
+        self.card.loaded, self.card.coming = "gm-home-1", None; self.look(); self.assertEqual(["coder"], self.card.asked)
 
     def test_the_chosen_model_comes_back_after_a_restart(self):
         self.card.loaded = None; self.look(); self.assertEqual(["gm-home-1"], self.card.asked)
