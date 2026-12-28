@@ -110,6 +110,10 @@ class Store:
         good = copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"; copy.close()
         if not good: os.remove(path); raise OSError("The backup didn't check out, so it wasn't kept.")
         for old in self.backups(folder)[keep:]: os.remove(os.path.join(folder, old["name"]))
+        # The ones made before an update go after a week too, or something forgotten would stay in them for good.
+        for n in os.listdir(folder):
+            old = os.path.join(folder, n)
+            if re.fullmatch(r"before-change-\d{8}T\d{6}\.sqlite", n) and time.time() - os.path.getmtime(old) > 7 * 86400: os.remove(old)
         return name
 
     @staticmethod

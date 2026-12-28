@@ -1,4 +1,4 @@
-import json, tempfile, threading, time, unittest
+import json, os, tempfile, threading, time, unittest
 from pathlib import Path
 from hub.memory import Memory
 from hub.pipeline import Pipeline
@@ -81,6 +81,12 @@ class HubCase(unittest.TestCase):
         copy = Store(str(Path(folder, name))); self.assertEqual(1, copy.setting("x")); copy.db.close()
         for i in range(3): Path(folder, f"grevmind-2020010{i + 1}-000000.sqlite").write_bytes(b"")
         self.store.backup(folder, keep=2); self.assertEqual(2, len(Store.backups(folder)))
+
+    def test_backups_from_before_an_update_go_after_a_week_and_nothing_else_does(self):
+        folder = Path(self.dir.name, "b"); folder.mkdir(); old = time.time() - 8 * 86400
+        for name, at in ("before-change-20260101T000000.sqlite", old), ("before-change-20260108T000000.sqlite", time.time()), ("mine.sqlite", old): (folder / name).write_text("x"); os.utime(folder / name, (at, at))
+        self.store.backup(str(folder)); left = {f.name for f in folder.iterdir()}
+        self.assertNotIn("before-change-20260101T000000.sqlite", left); self.assertLessEqual({"before-change-20260108T000000.sqlite", "mine.sqlite"}, left)
 
     def test_old_history_goes_when_it_should(self):
         rid, _ = self.store.begin("d", "old"); self.store.run("UPDATE requests SET at=?", time.time() - 91 * 86400)

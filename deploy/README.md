@@ -18,6 +18,20 @@ Never forward port 1234 or 8897 on the router.
 
 The wake word, speech and voice services aren't part of this app and are unchanged.
 
+## Memory
+
+- "Remember that…" saves straight away. Things said in passing ("I really like jazz") wait on the Memory page for a yes, and aren't used until then.
+- A new answer to the same thing replaces the old one, which can be put back. Forgetting removes the memory, its history and the requests that said it. Backups are cleared after about a week, so one may hold it until then.
+- Using memories, and suggesting new ones, can each be turned off on the Memory page.
+
+## Projects
+
+- Each project has its own files, notes and chats, kept in the same database and backups as everything else. It has no access to the house.
+- **Start working** gives the project's model the P2000. Until **Finish working**, or 15 minutes after the last message (`work_minutes` in `config.json`), the house is answered more slowly by the model on the K2200.
+- Nothing the model suggests is saved until it's applied, and each change to a file can be undone.
+- Notes are Markdown pages under `notes/` that link with `[[page-name]]`. The page lists links that lead nowhere and pages nothing links to.
+- **Download it all** gives a zip of the files and notes.
+
 ## Doing things
 
 Run these on GrevZima, in `/DATA/AppData/GrevMind-Control`:
@@ -37,7 +51,7 @@ A new version is a folder holding `hub`, `config.json`, `benchmarks.json` and `d
 
 ## Tests
 
-- `python -m unittest tests.test_hub tests.test_hub_server tests.test_hub_devices tests.test_hub_models`
+- `python -m unittest tests.test_hub tests.test_hub_server tests.test_hub_devices tests.test_hub_models tests.test_hub_projects`
 - `python offline/stackchan.py <grevos-agent.exe>`: a pretend StackChan through to a made-up home.
 - `sh offline/run.sh <folder> <model file>`, on GrevZima: wake word to spoken answer on a network with no internet.
 - `python benchmark/all.py <grevos-agent.exe> <results folder> <models...>`, then `benchmark/summary.py`.
