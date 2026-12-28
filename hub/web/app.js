@@ -30,7 +30,7 @@ const copy = text => { const t = h("textarea", { value: text }); document.body.a
 // `known` works out which file a block is for when the model forgets to say.
 const parts = (said, use, known) => { const all = said.split(/^```/m); return all.map((p, i) => {
   if (i % 2 === 0) return p.trim() ? h("p.said", {}, p.trim()) : "";
-  const cut = p.indexOf("\n"), top = (cut < 0 ? p : p.slice(0, cut)).trim(), code = cut < 0 ? "" : p.slice(cut + 1).replace(/\n$/, ""), path = top.match(/path=["']?([^"'\s]+)/)?.[1] || known?.(top, said), whole = i < all.length - 1;
+  const cut = p.indexOf("\n"), top = (cut < 0 ? p : p.slice(0, cut)).trim(), body = cut < 0 ? "" : p.slice(cut + 1).replace(/\n$/, ""), named = top.match(/path=["']?([^"'\s]+)/)?.[1], first = body.match(/^\s*(?:#|\/\/|--|<!--|\/\*)?\s*path=([\w./-]*\w\.\w{1,8})\s*(?:-->|\*\/)?[ \t]*(?:\n|$)/), inside = first && (!named || named === first[1]) ? first : null, code = inside ? body.slice(inside[0].length) : body, path = named || inside?.[1] || known?.(top, said), whole = i < all.length - 1;
   return h("div.code", {}, h("div.row", {}, h("div.grow.dim", {}, path || top || "code"), h("button", { type: "button", onclick: () => copy(code) }, "Copy"), path && use && whole ? use(path, code + "\n") : ""), h("pre", {}, code)); }); };
 // Sends something to a model and adds its words to `a` as they come.
 async function listen(path, body, signal, a, draw) {
