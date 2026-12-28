@@ -1,5 +1,5 @@
 """GrevMind's two doors: the devices' API (with the models behind it, on the address Grev Home already uses) and the Control Centre, on its own port."""
-import hashlib, hmac, http.client, json, mimetypes, os, pathlib, re, secrets, shutil, socket, sqlite3, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, hashlib, hmac, http.client, json, mimetypes, os, pathlib, re, secrets, shutil, socket, sqlite3, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .pipeline import Pipeline, Unavailable, answer
@@ -483,8 +483,21 @@ class DeviceDoor(Base):
         if what == "link/next": return self.send(200, {"job": hub.pipeline.tablet.next(float(b.get("wait", 25)), b.get("about"))})
         if what == "link/done": return self.send(200, {"wanted": hub.pipeline.tablet.done(str(b["id"]), b["result"])})
         if what == "report": return self.send(200, {"request_id": hub.report(device, b)})
+        if what.startswith("voices"): return self.send(200, self.voices(hub, what, b))
         if what == "memories": return self.send(200, {"memories": [{"id": m["id"], "text": m["text"], "kind": m["kind"]} for m in hub.pipeline.memory.relevant(b.get("member"), str(b.get("text") or ""))]})
         self.send(404, {"error": "Not found"})
+
+    def voices(self, hub, what, b):
+        """The tablet's own voice picker: list, hear and choose. Adding and removing stay in the Control Centre. What went wrong comes back in words."""
+        todo = {"voices": None, "voices/try": {"id": b.get("id"), "text": str(b.get("text") or "")[:300]}, "voices/use": {"id": b.get("id")}, "voices/get": {"id": b.get("id")}}
+        if what not in todo: return {"error": "Not found"}
+        if not hub.config.get("voices"): return {"error": "GrevMind can't change the voice yet. Update it first."}
+        where = urllib.parse.urlsplit(hub.config["voices"]); c = http.client.HTTPConnection(where.hostname, where.port, timeout=60)
+        try:
+            c.request("POST" if todo[what] else "GET", "/" + (what[7:] or "voices"), todo[what] and json.dumps(todo[what]).encode()); r = c.getresponse(); got = r.read()
+            return {"wav": base64.b64encode(got).decode()} if r.getheader("Content-Type") == "audio/wav" else json.loads(got)
+        except (OSError, ValueError): return {"error": "The voice service isn't running."}
+        finally: c.close()
 
 
 class ControlDoor(Base):

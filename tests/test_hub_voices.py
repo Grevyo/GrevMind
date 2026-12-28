@@ -1,4 +1,4 @@
-import io, json, socket, tempfile, threading, time, unittest, urllib.error, urllib.request, wave
+import base64, io, json, socket, tempfile, threading, time, unittest, urllib.error, urllib.request, wave
 from hashlib import md5
 from pathlib import Path
 import hub.voices as hv
@@ -118,6 +118,16 @@ class VoiceCase(unittest.TestCase):
             code, sound, head = call("voices/try", {"id": "own:" + slug, "text": "Hi."}); self.assertEqual((200, "audio/wav", b"RIFF"), (code, head["Content-Type"], sound[:4]))
             self.assertEqual(200, call("voices/use", {"id": "own:" + slug})[0]); self.assertEqual("own:sam", json.loads(call("voices")[1])["chosen"])
             self.assertEqual(400, call("voices/use", {"id": "own:nobody"})[0])
+            def tablet(what, body=None, key="t" * 20):
+                r = urllib.request.Request(f"http://127.0.0.1:{two[0].server_address[1]}/grevmind/v1/{what}", json.dumps(body or {}).encode(), {"Authorization": "Bearer " + key})
+                try:
+                    with urllib.request.urlopen(r, timeout=10) as x: return json.loads(x.read())
+                except urllib.error.HTTPError as e:
+                    with e: return e.code
+            self.assertEqual("own:sam", tablet("voices")["chosen"]); self.assertTrue(base64.b64decode(tablet("voices/try", {"id": "kokoro:26", "text": "Hi."})["wav"]).startswith(b"RIFF"))
+            self.assertEqual({"ok": True}, tablet("voices/use", {"id": "kokoro:26"})); self.assertEqual("kokoro:26", self.v.chosen)
+            self.assertIn("don't know", tablet("voices/use", {"id": "own:nobody"})["error"]); self.assertEqual("Not found", tablet("voices/remove", {"id": "own:sam"})["error"]); self.assertTrue(self.v.own("sam"))
+            robot = hub.store.add_device("robot", "Robot", "stackchan", ["read", "write"]); self.assertEqual(403, tablet("voices", key=robot)); self.assertEqual(401, tablet("voices", key="wrong"))
         finally: hub.store.db.close()
 
 
