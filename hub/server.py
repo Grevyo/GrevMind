@@ -488,7 +488,7 @@ class DeviceDoor(Base):
 
 
 class ControlDoor(Base):
-    HEADERS = (("Content-Security-Policy", "default-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"),
+    HEADERS = (("Content-Security-Policy", "default-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"),
                ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"))
 
     def do_GET(self): self.guard(lambda: self.handle_one("GET"))
@@ -502,7 +502,9 @@ class ControlDoor(Base):
         hub = self.server.hub; url = urllib.parse.urlsplit(self.path); path = url.path
         if path == "/health": return self.send(200, {"status": "ok"})
         if method == "GET" and not path.startswith("/api/"): return self.page(path)
-        raw = self.body(2_000_000 if path == "/api/projects/write" else 200_000) if method == "POST" else b""
+        big = path == "/api/voices/file"  # a whole voice: passed on as it comes, never held here
+        if big: self.close_connection = True
+        raw = self.body(2_000_000 if path == "/api/projects/write" else 200_000) if method == "POST" and not big else b""
         if method == "POST":
             # Only this page may change things, whatever another site open in the same browser sends.
             origin = self.headers.get("Origin")
@@ -511,7 +513,26 @@ class ControlDoor(Base):
         if not self.session(): return self.send(401, {"error": "Sign in."})
         q = dict(urllib.parse.parse_qsl(url.query)); what = path.removeprefix("/api/")
         if method == "GET": return self.read(hub, what, q)
+        if big:
+            size = int(self.headers.get("Content-Length") or 0)
+            if not 0 < size <= 150_000_000: return self.send(400, {"error": "That file's too big."})
+            return self.voice(hub, "file?" + url.query, size=size)
         self.change(hub, what, json.loads(raw or b"{}"))
+
+    def voice(self, hub, what, data=None, size=0):
+        """The Voice page: passed to the voice service, which has no door of its own outside."""
+        base = hub.config.get("voices")
+        if not base: return self.send(503, {"error": "The voice service isn't set up."})
+        where = urllib.parse.urlsplit(base); c = http.client.HTTPConnection(where.hostname, where.port, timeout=120)
+        try:
+            if size:
+                c.putrequest("POST", "/" + what); c.putheader("Content-Length", str(size)); c.endheaders()
+                while size and (b := self.rfile.read(min(size, 1 << 18))): c.send(b); size -= len(b)
+                if size: return self.send(400, {"error": "That didn't arrive whole. Try again."})
+            else: c.request("GET" if data is None else "POST", "/" + what, data)
+            r = c.getresponse(); self.send_raw(r.status, r.read(), r.getheader("Content-Type") or "application/json", (("Cache-Control", "no-store"),))
+        except OSError: self.send(503, {"error": "The voice service isn't running."})
+        finally: c.close()
 
     def page(self, path):
         name = "index.html" if path in ("/", "/index.html") else path.lstrip("/")
@@ -544,6 +565,7 @@ class ControlDoor(Base):
             all_, keep = s.rows("SELECT * FROM memories WHERE replaced_by IS NULL ORDER BY updated DESC"), hub.pipeline.memory
             if q.get("export"): return self.send(200, all_, (("Content-Disposition", "attachment; filename=grevmind-memories.json"),))
             return self.send(200, {"memories": [m | {"before": keep.history(m["id"]), "linked": keep.linked(m, all_)} for m in all_], "waiting": keep.waiting(), "use": s.setting("memory_use"), "learn": s.setting("memory_learn")})
+        if what == "voices": return self.voice(hub, "voices")
         if what == "devices": return self.send(200, hub.devices())
         if what == "projects": return self.send(200, {"projects": hub.projects.all(), "work": hub.models.work})
         if what.startswith("projects/"):
@@ -646,6 +668,7 @@ class ControlDoor(Base):
 
     def change(self, hub, what, b):
         s = hub.store
+        if what in ("voices/use", "voices/try", "voices/get", "voices/new", "voices/finish", "voices/remove"): return self.voice(hub, what[7:], json.dumps(b).encode())
         if what == "ask":
             asked = b.get("device") and s.row("SELECT * FROM devices WHERE id=?", b["device"])
             device = {"id": asked["id"], "name": asked["name"], "permissions": json.loads(asked["permissions"])} if asked else {"id": "control-centre", "name": "Control Centre", "permissions": list(PERMISSIONS)}

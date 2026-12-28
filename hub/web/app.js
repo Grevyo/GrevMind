@@ -1,6 +1,6 @@
 "use strict";
 const main = document.querySelector("main"), nav = document.querySelector("nav"), liveBox = document.querySelector(".live");
-const PAGES = [["overview", "Overview"], ["live", "Live"], ["requests", "Requests"], ["models", "Models"], ["chat", "Chat"], ["projects", "Projects"], ["memory", "Memory"], ["devices", "Devices"], ["try", "Try it"], ["settings", "Settings"]];
+const PAGES = [["overview", "Overview"], ["live", "Live"], ["requests", "Requests"], ["models", "Models"], ["voice", "Voice"], ["chat", "Chat"], ["projects", "Projects"], ["memory", "Memory"], ["devices", "Devices"], ["try", "Try it"], ["settings", "Settings"]];
 const h = (tag, props = {}, ...kids) => {
   const [name, ...cls] = tag.split("."), e = document.createElement(name || "div");
   if (cls.length) e.className = cls.join(" ");
@@ -121,6 +121,28 @@ const views = {
       card("Benchmark", b ? [h("p.dim", {}, b.note), h("div.scroll", {}, h("table", {}, h("thead", {}, h("tr", {}, ["Rank", "Model", "Right with GrevMind", "Right on its own", "Right tool", "Unasked changes", "Said done when it wasn't", "Usual time", "Slowest 1 in 20", "Speed", "GPU memory", "Verdict"].map((t, i) => h(i > 1 && i < 11 ? "th.n" : "th", {}, t)))),
         h("tbody", {}, b.models.map((x, i) => h("tr", {}, h("td", {}, i + 1), h("td", {}, x.model, h("div.dim", {}, x.detail || "")), [pct(x.hybrid), pct(x.direct), pct(x.tool), x.extra ?? "–", x.false_claims ?? "–", x.median == null ? "–" : x.median.toFixed(1) + " s", x.p95 == null ? "–" : x.p95.toFixed(1) + " s", x.tps == null ? "–" : Math.round(x.tps) + "/s", x.vram == null ? "–" : (x.vram / 1024).toFixed(1) + " GB"].map(t => h("td.n", {}, t)), h("td", {}, x.verdict || ""))))))] : h("p.empty", {}, "No benchmark results have been saved yet.")));
   },
+  async voice() {
+    const v = await api("voices"), mine = page, line = h("input", { value: "Hello. You've got the dentist on Tuesday at half past three.", maxLength: 300 }), player = h("audio", { controls: true, hidden: true });
+    if (v.voices.some(x => x.getting === "getting")) setTimeout(() => mine === page && !v.busy && route(), 3000);
+    const name = id => v.voices.find(x => x.id === id)?.name || "Alba";
+    const hear = act(async e => { const id = e.currentTarget?.dataset.id || e.target.dataset.id, r = await fetch("/api/voices/try", { method: "POST", headers: { "Content-Type": "application/json", "X-GrevMind": "1" }, body: JSON.stringify({ id, text: line.value }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "That didn't work."); if (player.src) URL.revokeObjectURL(player.src); player.src = URL.createObjectURL(await r.blob()); player.hidden = false; await player.play().catch(() => {}); });
+    const one = x => { const b = h("button", { onclick: hear }, "Hear it"); b.dataset.id = x.id; const getting = x.getting === "getting";
+      return h("div.row", {}, h("div.grow", {}, x.name, h("div.dim", {}, x.about, x.getting === "failed" ? ". It didn't download. Try again." : "")), x.id === v.chosen ? state("good", "In use") : "",
+        x.ready ? [b, x.id === v.chosen ? "" : h("button.main", { onclick: act(async () => { say("Trying it first…"); await api("voices/use", { id: x.id }); say(`The Dots speak as ${x.name} from now on.`); route(); }) }, "Use this one")] : h("button", { disabled: getting, onclick: act(async () => { await api("voices/get", { id: x.id }); route(); }) }, getting ? "Getting it…" : `Get it (${Math.round(x.size / 1e6)} MB)`),
+        x.group === "own" && x.id !== v.chosen ? h("button.danger", { onclick: act(async () => { if (confirm(`Remove ${x.name}? Its recording goes too. This can't be undone.`)) { await api("voices/remove", { id: x.id }); route(); } }) }, "Remove") : ""); };
+    const of = g => v.voices.filter(x => x.group === g), [ready, rest] = [of("piper").filter(x => x.ready), of("piper").filter(x => !x.ready)];
+    const send = async (id, part, data) => { const r = await fetch(`/api/voices/file?id=${id}&part=${part}`, { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-GrevMind": "1" }, body: data }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "That didn't work."); };
+    const add = async (what, kind, agreed, files) => { v.busy = true; try { const { id } = await api("voices/new", { name: what, kind, agreed }); try { for (const [part, data] of files) await send(id, part, data); } catch (e) { await api("voices/remove", { id: "own:" + id }).catch(() => {}); throw e; } say("Trying it. This takes a few seconds."); await api("voices/finish", { id }); say(`${what} is ready. Have a listen.`); route(); } finally { v.busy = false; } };
+    const copyName = h("input", { required: true, maxLength: 40 }), rec = h("input", { type: "file", accept: "audio/*,video/mp4", required: true }), ok = h("input", { type: "checkbox", required: true }), pName = h("input", { required: true, maxLength: 40 }), onnx = h("input", { type: "file", accept: ".onnx", required: true }), json = h("input", { type: "file", accept: ".json", required: true });
+    show("Voice", "How the Dots sound. Every voice here runs at home, and a new one is used from the next thing a Dot says.",
+      v.trouble ? h("p", { role: "alert" }, state("warn", `${v.trouble.why} ${when(v.trouble.at)}.`)) : "",
+      h("div.bar", {}, field("What to say when you press Hear it", line, ".wide")), player,
+      card("Your own", h("p.dim", {}, v.copying ? "Copied voices sound like the person, but not exactly, and take a second or two longer to start." : ""), of("own").map(one), of("own").length ? "" : h("p.empty", {}, "None yet. Add one below.")),
+      of("kokoro").length ? card("Kokoro", of("kokoro").map(one)) : "", card("Piper", h("p.dim", {}, "The quickest to answer."), ready.map(one), rest.length ? h("details", {}, h("summary.dim", {}, `More voices (${rest.length})`), rest.map(one)) : ""),
+      v.copying ? card("Copy someone's voice", h("p.dim", {}, "Use a clear recording of 15 to 30 seconds, of only them talking, with no music. A voice note is fine. It stays on GrevZima until you remove the voice."), h("form", { onsubmit: act(async () => { if (!ok.checked) throw new Error("Only add someone's voice if they've said it's OK."); await add(copyName.value, "copy", true, [["wav", await asWav(rec.files[0])]]); }) }, field("Name", copyName), field("Recording", rec), h("label.check", {}, ok, "They've said it's OK to copy their voice for this"), h("button.main", {}, "Add it"))) : "",
+      card("Add a Piper voice", h("p.dim", {}, "For a voice someone has trained or shared for Piper. It comes as two files. Only add ones from people you trust."), h("form", { onsubmit: act(async () => { if (onnx.files[0].size > 150e6) throw new Error("That file's too big."); await add(pName.value, "piper", false, [["json", json.files[0]], ["onnx", onnx.files[0]]]); }) }, field("Name", pName), field("The .onnx file", onnx), field("The .onnx.json file", json), h("button.main", {}, "Add it"))));
+  },
   async chat() {
     const m = await api("models"), log = h("div"), text = h("textarea", { required: true, rows: 4, maxLength: 14000, placeholder: "Write a Python script that renames my photos by date" }), send = h("button.main", {}, "Send"), stop = h("button", { type: "button", hidden: true, onclick: () => halt?.abort() }, "Stop");
     const now = m.models.find(x => x.name === m.chosen); let halt;
@@ -182,6 +204,16 @@ const views = {
   }
 };
 
+// Any recording the browser can play, as 30 seconds of plain mono sound.
+async function asWav(file) {
+  if (file.size > 60e6) throw new Error("That file's too big. 30 seconds is plenty.");
+  const rate = 24000, quiet = new OfflineAudioContext(1, 1, rate); let got; try { got = await quiet.decodeAudioData(await file.arrayBuffer()); } catch { throw new Error("I can't open that recording. Try an MP3, M4A or WAV."); }
+  const n = Math.min(got.length, rate * 30), x = new Float32Array(n); for (let c = 0; c < got.numberOfChannels; c++) { const d = got.getChannelData(c); for (let i = 0; i < n; i++) x[i] += d[i] / got.numberOfChannels; }
+  const b = new DataView(new ArrayBuffer(44 + n * 2)), put = (at, t) => [...t].forEach((c, i) => b.setUint8(at + i, c.charCodeAt(0)));
+  put(0, "RIFF"); b.setUint32(4, 36 + n * 2, true); put(8, "WAVEfmt "); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true); b.setUint32(24, rate, true); b.setUint32(28, rate * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); put(36, "data"); b.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) b.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x[i])) * 32767, true);
+  return b.buffer;
+}
 const modelChoice = (m, chosen) => select({}, [["", "Same as the house"], ...m.models.filter(x => x.swap).map(x => [x.name, x.model])], chosen || "");
 const open = {};  // for each project: the files ticked, and the chat that's showing. Only in this tab
 async function project(id) {
@@ -268,6 +300,12 @@ function request(r, full) {
   if (full) fill(); return d;
 }
 let live = null;
+// After an update, a page that's still open is the old one. It says so rather than reloading over something half typed.
+let loaded;
+async function newer() {
+  const now = await fetch("/app.js", { cache: "no-store" }).then(r => r.ok ? r.text() : null).catch(() => null); if (!now) return;
+  loaded ??= now; if (now !== loaded && !document.querySelector(".newer")) document.querySelector("header").after(h("p.newer", { role: "alert" }, "GrevMind has been updated. ", h("button.main", { onclick: () => location.reload() }, "Refresh")));
+}
 async function route() {
   const [name, id] = (location.hash.slice(1) || "overview").split("/"), mine = ++page; live = null;
   for (const a of nav.children) a.toggleAttribute("aria-current", a.hash === "#" + name);
@@ -275,7 +313,7 @@ async function route() {
 }
 function begin() {
   nav.replaceChildren(...PAGES.map(([k, t]) => h("a", { href: "#" + k }, t))); liveBox.hidden = false; const set = (k, t) => liveBox.replaceChildren(h("i." + k), h("span", {}, t));
-  events = new EventSource("/api/live"); events.onopen = () => set("good", "Live"); events.onerror = () => { set("bad", "Reconnecting"); fetch("/api/settings").then(r => r.status === 401 && signIn()).catch(() => {}); };
+  events = new EventSource("/api/live"); events.onopen = () => { set("good", "Live"); newer(); }; events.onerror = () => { set("bad", "Reconnecting"); fetch("/api/settings").then(r => r.status === 401 && signIn()).catch(() => {}); };
   let soon; events.onmessage = m => { const e = JSON.parse(m.data); live?.(e); if (e.kind === "finished" && (location.hash.slice(1) || "overview") === "overview") { clearTimeout(soon); soon = setTimeout(route, 800); } };
   route();
 }

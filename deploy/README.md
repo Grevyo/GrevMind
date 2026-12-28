@@ -16,7 +16,24 @@ Never forward port 1234 or 8897 on the router.
 - `grevmind-home-1`: the model from before, on the K2200. It answers if the main one is down. It gives its graphics memory back after two minutes without a question (`--sleep-idle-seconds` in `home-1/compose.yaml`), so it's only loaded when it's needed; waking takes about 20 seconds.
 - `grevmind-hub-research`, `grevmind-hub-search`: web searches.
 
-The wake word, speech and voice services aren't part of this app and are unchanged.
+- `grevmind-voice`: what the Dots speak with, on Piper's old port, 10200. See Voice below.
+
+The wake word and speech to text services aren't part of this app and are unchanged.
+
+## Voice
+
+The Voice page chooses how the Dots sound. Everything runs on GrevZima's processor; only "Get it" uses the internet, for that one voice.
+
+| | Starts speaking after | Notes |
+| --- | --- | --- |
+| Piper | 0.1 to 0.5 s | Alba is always kept. If another voice breaks or takes over 20 seconds, Alba finishes what was being said and the page says so |
+| Kokoro 82M | about 1 s | Eight British voices. Apache 2.0 |
+| A copied voice | about 2.4 s | [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) by Kyutai, CC BY 4.0. Only with the person's OK: its terms say so too. The recording stays in `voice/voices/own` until the voice is removed |
+| Your own Piper voice | as Piper | The `.onnx` and `.onnx.json` files |
+
+Measured on 28 December 2026 with a two-sentence answer. The voices are in `/media/SSD-SanDisk/GrevMind/voice`, and aren't in GrevMind's own backups.
+
+`sh voice.sh` sets it up, and `sh voice.sh undo` goes back to the plain Piper from before (`grevdots-tts`, which stays installed but stopped).
 
 ## Memory
 
@@ -51,7 +68,7 @@ A new version is a folder holding `hub`, `config.json`, `benchmarks.json` and `d
 
 ## Tests
 
-- `python -m unittest tests.test_hub tests.test_hub_server tests.test_hub_devices tests.test_hub_models tests.test_hub_projects`
+- `python -m unittest tests.test_hub tests.test_hub_server tests.test_hub_devices tests.test_hub_models tests.test_hub_projects tests.test_hub_voices`
 - `python offline/stackchan.py <grevos-agent.exe>`: a pretend StackChan through to a made-up home.
 - `sh offline/run.sh <folder> <model file>`, on GrevZima: wake word to spoken answer on a network with no internet.
 - `python benchmark/all.py <grevos-agent.exe> <results folder> <models...>`, then `benchmark/summary.py`.
