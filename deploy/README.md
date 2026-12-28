@@ -45,6 +45,7 @@ Measured on 28 December 2026 with a two-sentence answer. The voices are in `/med
 
 - The tablet sends what someone follows, never who they are. GrevMind searches Bing News through its own SearXNG, reads up to five articles about each, and has the chosen model sum them up. It takes about half a minute for each.
 - Checked before it's sent back: every story needs a real article behind it, and a sentence with a figure that none of its articles give is left out. That can't catch a wrong word or a muddled link between two stories, so the sources are always shown.
+- Only articles dated in the last week count. One with no date is left out, and so is one whose own page says it's older.
 - Adverts, and pages that try to give the AI orders, are dropped before the model sees them.
 - Nothing is kept here for more than a short while: the tablet keeps the last seven.
 - If a project has the card, the news waits for it (up to 45 minutes).

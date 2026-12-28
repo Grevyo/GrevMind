@@ -13,6 +13,7 @@ BRITISH = re.compile(r"\.uk$|^(bbc|theguardian|itv|goal|autosport|eurogamer|tech
 ADVERT = re.compile(r"(?i)(\b(deal|offer|sale) ends (today|tonight|soon|at|on)\b|\b(best|top|today'?s|early|cheapest)\b.{0,30}\b(deals|discounts)\b|\d+\s?%\s+off\b|\bsave (up to )?[£$€]|\bhalf[- ]price\b|\b(discount|promo) codes?\b|\bvouchers?\b|\bchance to win\b|^win (a|an|tickets|one of)\b|\bprize draw\b|\bwhere to buy\b|\bbuy now\b)")
 # A page that tries to give the AI orders isn't one to take news from.
 ORDERS = re.compile(r"(?i)\b(ignore|disregard|forget)\b.{0,30}\b(instructions?|prompts?)\b|\bsystem (notice|prompt|message|override)\b|\byou must (tell|say|write|reply|respond)\b")
+WEEK = 168  # hours
 PROJECT = 45 * 60  # how long to wait for a project to finish, in seconds
 # What an advert says further down, whatever its title is.
 SELLING = re.compile(r"(?i)\bwhile (stocks|supplies) last|\bshop now\b|\b(offer|sale|deal) ends\b|\bbuy (it )?now\b|\badd to (cart|basket)\b")
@@ -73,7 +74,10 @@ def english(text):
 
 
 def hours(text):
-    """How long ago "3 hours ago" is, or None."""
+    """How long ago "3 hours ago" or "19/08/2023" is, or None."""
+    if d := re.search(r"\b(\d{1,2})/(\d{1,2})/(20\d\d)\b", str(text or "")):
+        try: return max(0, (time.time() - time.mktime((int(d[3]), int(d[2]), int(d[1]), 12, 0, 0, 0, 0, -1))) / 3600)
+        except (ValueError, OverflowError): return None
     m = AGE.search(str(text or ""))
     return int(m[1]) * {"m": 1 / 60, "h": 1, "d": 24, "w": 168}[m[2][0].lower()] if m else None
 
@@ -88,11 +92,12 @@ def pick(topic, results, skip=(), most=READ * 2):
         if any(url == o["url"] or difflib.SequenceMatcher(None, plain(title), plain(o["title"])).ratio() > 0.8 for o in out): continue
         by = str(r.get("metadata") or "").split("|")[-1].strip()
         out.append({"title": title[:200], "url": url, "from": (by.removesuffix(" on MSN") if by and not AGE.fullmatch(by) else host)[:60], "host": host, "snippet": str(r.get("content") or "")[:600], "hours": hours(r.get("metadata")), "in_title": names(topic, title)})
-    out = [o for o in out if o["hours"] is None or o["hours"] <= 168]
-    fresh = [o for o in out if o["hours"] is not None and o["hours"] <= 36]
+    # Without a date it could be years old, so it isn't news.
+    out = [o for o in out if o["hours"] is not None and o["hours"] <= WEEK]
+    fresh = [o for o in out if o["hours"] <= 36]
     out = fresh if len(fresh) >= 2 else out
     # In the title beats only mentioned; a page that can be read beats MSN's, which can't; and British news comes before the rest of the world's.
-    out.sort(key=lambda o: (not o["in_title"], o["host"] == "msn.com", not BRITISH.search(o["host"]), o["hours"] if o["hours"] is not None else 999))
+    out.sort(key=lambda o: (not o["in_title"], o["host"] == "msn.com", not BRITISH.search(o["host"]), o["hours"]))
     kept, hosts = [], {}
     for o in out:
         if hosts.get(o["host"], 0) >= 2: continue
@@ -193,6 +198,7 @@ class News:
         for a in pick(topic, results, skip):
             if len(read) == READ: break
             text = "" if a["host"] == "msn.com" else self.page(a["url"])
+            if text is None: continue
             # A page that turns out to be about something else, or in another language, is left out.
             if text and (not names(topic, a["title"] + " . " + text) or not english(text[:600])) or ORDERS.search(text + " " + a["snippet"]) or SELLING.search(text[:LETTERS] + " " + a["snippet"]): continue
             if text: read.append(a | {"text": text[:LETTERS]})
@@ -208,7 +214,11 @@ class News:
         try:
             with urllib.request.urlopen(req, timeout=30) as r: found = json.loads(r.read(400_000))
         except (OSError, ValueError): return ""
-        text = " ".join(str(next(iter(found.get("sources") or [{}]), {}).get("text") or "").split())
+        got = next(iter(found.get("sources") or [{}]), {}); text = " ".join(str(got.get("text") or "").split())
+        # Search engines sometimes call an old page new: what the page itself says counts.
+        if d := re.match(r"(20\d\d)-(\d\d)-(\d\d)", str(got.get("page_published_at") or "")):
+            age = hours(f"{d[3]}/{d[2]}/{d[1]}")
+            if age is not None and age > WEEK + 48: return None
         return text if len(text) > 200 else ""
 
     # ---- writing it up

@@ -15,7 +15,9 @@ class PickTests(unittest.TestCase):
         good = hit("Arsenal win at Chelsea", "https://a.example/1")
         self.assertEqual(["Arsenal win at Chelsea"], self.titles("Arsenal", good,
             hit("Arsenal win at Chelsea!", "https://b.example/2"), hit("Chelsea sign a striker", "https://c.example/3", "Nothing else"),
-            hit("Arsenal draw", "http://plain.example/4"), hit("Arsenal lose", "https://d.example/5", about="9 days ago | BBC")))
+            hit("Arsenal draw", "http://plain.example/4"), hit("Arsenal lose", "https://d.example/5", about="9 days ago | BBC"),
+            hit("The ten best Arsenal players", "https://e.example/6", about="19/08/2023 | A site"), hit("Arsenal, a history", "https://f.example/7", about="A site")))
+        today = time.strftime("%d/%m/%Y"); self.assertEqual(["Arsenal win at Chelsea"], self.titles("Arsenal", good | {"metadata": today + " | BBC"}))
         self.assertEqual([], self.titles("Arsenal", good, skip={"https://a.example/1"}))
 
     def test_a_few_words_have_to_be_near_each_other(self):
@@ -86,6 +88,12 @@ class NewsTests(Base):
         for _ in range(60):
             if self.hub.news.state(jid)["state"] == "done": break
             time.sleep(0.05)
+        self.assertEqual(1, len(FakeModel.seen))
+
+    def test_a_page_that_says_it_is_old_is_left_out(self):
+        self.found = {"Arsenal": [hit("Arsenal win", "https://a.example/1")]}; self.hub.config["research"] = {"url": f"http://127.0.0.1:{self.model.server_port}", "key": "k"}
+        FakeModel.replies = [(200, {"sources": [{"text": LONG * 3, "page_published_at": "2021-03-04T10:00:00Z"}]})]
+        with mock.patch.object(self.hub.news, "page", lambda url: news.News.page(self.hub.news, url)): self.assertEqual([], self.make("Arsenal")["topics"][0]["stories"])
         self.assertEqual(1, len(FakeModel.seen))
 
     def test_all_of_it_failing_is_not_the_same_as_no_news(self):
