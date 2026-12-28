@@ -10,6 +10,7 @@
   },
   "fallback": "backup",
   "research": {"url": "http://grevmind-hub-research:8003", "key_file": "/run/research.key"},
+  "search": "http://grevmind-hub-search:8080",
   "voices": "http://grevmind-voice:8010",
   "services": {"Wake word": "server:10400", "Speech to text": "server:10300", "Voice": "server:10200", "Voice ID": "server:10500", "Music": "server:10600", "Web search": "grevmind-hub-search:8080"}
 }

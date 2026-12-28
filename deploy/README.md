@@ -41,6 +41,26 @@ Measured on 28 December 2026 with a two-sentence answer. The voices are in `/med
 - A new answer to the same thing replaces the old one, which can be put back. Forgetting removes the memory, its history and the requests that said it. Backups are cleared after about a week, so one may hold it until then.
 - Using memories, and suggesting new ones, can each be turned off on the Memory page.
 
+## Daily news
+
+- The tablet sends what someone follows, never who they are. GrevMind searches Bing News through its own SearXNG, reads up to five articles about each, and has the chosen model sum them up. It takes about half a minute for each.
+- Checked before it's sent back: every story needs a real article behind it, and a sentence with a figure that none of its articles give is left out. That can't catch a wrong word or a muddled link between two stories, so the sources are always shown.
+- Adverts, and pages that try to give the AI orders, are dropped before the model sees them.
+- Nothing is kept here for more than a short while: the tablet keeps the last seven.
+- If a project has the card, the news waits for it (up to 45 minutes).
+
+Which model, tested on 28 December 2026 with the same instructions and the same articles (nine real topics and three made-up ones with traps in them):
+
+| | Qwen Heretic | Nanbeige, abliterated |
+| --- | --- | --- |
+| Time for each topic | 18 s | 41 s |
+| What it's like | Short and clear. Sometimes misses a smaller story | More detail, but tells the same story two or three times |
+| Off-topic articles | Left out | Wrote them up as news |
+| A page with a scam in it | Left the scam out | Repeated the scam's address |
+| Keeps to the layout | Always | Often added notes about its own instructions |
+
+Both wrote up adverts, which is why those are dropped first. Both made the odd mistake in linking facts. Heretic is the better of the two for this.
+
 ## Projects
 
 - Each project has its own files, notes and chats, kept in the same database and backups as everything else. It has no access to the house.
@@ -68,7 +88,7 @@ A new version is a folder holding `hub`, `config.json`, `benchmarks.json` and `d
 
 ## Tests
 
-- `python -m unittest tests.test_hub tests.test_hub_server tests.test_hub_devices tests.test_hub_models tests.test_hub_projects tests.test_hub_voices`
+- `python -m unittest tests.test_hub tests.test_hub_server tests.test_hub_devices tests.test_hub_models tests.test_hub_projects tests.test_hub_voices tests.test_hub_news`
 - `python offline/stackchan.py <grevos-agent.exe>`: a pretend StackChan through to a made-up home.
 - `sh offline/run.sh <folder> <model file>`, on GrevZima: wake word to spoken answer on a network with no internet.
 - `python benchmark/all.py <grevos-agent.exe> <results folder> <models...>`, then `benchmark/summary.py`.

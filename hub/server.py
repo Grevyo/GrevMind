@@ -2,6 +2,7 @@
 import base64, hashlib, hmac, http.client, json, mimetypes, os, pathlib, re, secrets, shutil, socket, sqlite3, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from .news import News
 from .pipeline import Pipeline, Unavailable, answer
 from .projects import Projects
 from .robots import Robots
@@ -174,7 +175,7 @@ class Hub:
     def __init__(self, store, config):
         self.store, self.config = store, config
         self.pipeline, self.models, self.projects = Pipeline(store), Models(store, config), Projects(store)
-        self.sessions, self.failed, self.linked = {}, [], {}
+        self.sessions, self.failed, self.linked, self.news = {}, [], {}, News(self)
         self.lock, self.robots, self.bridges, self.said_lately = threading.Lock(), Robots(), {}, {}
         for d in store.rows("SELECT id FROM devices"):
             if (b := store.setting("bridge:" + d["id"])) and b.get("on"): self.bridge(d["id"]).start(b["address"])
@@ -480,6 +481,8 @@ class DeviceDoor(Base):
         if what == "confirm": return self.send(200, hub.pipeline.confirm(device, str(b.get("request_id"))))
         if not home: return self.send(403, {"error": "Only Grev Home does that."})
         if what == "research": return self.send(200, hub.research(device, b))
+        if what == "news/start": return self.send(200, {"id": hub.news.start(b.get("topics"), bool(b.get("careful")), b.get("skip") if isinstance(b.get("skip"), list) else ())})
+        if what == "news/state": return self.send(200, hub.news.state(b.get("id")))
         if what == "link/next": return self.send(200, {"job": hub.pipeline.tablet.next(float(b.get("wait", 25)), b.get("about"))})
         if what == "link/done": return self.send(200, {"wanted": hub.pipeline.tablet.done(str(b["id"]), b["result"])})
         if what == "report": return self.send(200, {"request_id": hub.report(device, b)})
