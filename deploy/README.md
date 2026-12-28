@@ -48,6 +48,7 @@ Measured on 28 December 2026 with a two-sentence answer. The voices are in `/med
 - Only articles dated in the last week count. One with no date is left out, and so is one whose own page says it's older.
 - Adverts, and pages that try to give the AI orders, are dropped before the model sees them.
 - Nothing is kept here for more than a short while: the tablet keeps the days, weeks and months.
+- A group (`groups` in `news/start`) is a name and up to 40 words. Every word is searched for, the model chooses up to 12 titles that suit the group's name, and each event is written up by itself, six at most. No word gets a third story before the others have had a turn, and share tips are left out. It takes about a minute for each group.
 - A week's or month's (`news/roundup`) is made only from the daily stories the tablet sends, so nothing is searched for. The model is asked in steps: which stories follow on from which, which matter most, then each one by itself. Asked for it all at once, it put everything in one story. Each story is still checked for figures it wasn't given.
 - If a project has the card, the news waits for it (up to 45 minutes).
 

@@ -99,6 +99,32 @@ class NewsTests(Base):
     def test_all_of_it_failing_is_not_the_same_as_no_news(self):
         self.found = {"Arsenal": None}; self.assertEqual("failed", self.make("Arsenal")["state"])
 
+    def test_a_group_is_one_section_with_each_event_by_itself(self):
+        had = {"Claude": [hit("Claude Monet show opens", "https://a.example/monet", "Claude Monet and more"), hit("Claude gets a new model", "https://a.example/model", "The Claude model is out")],
+            "Qwen": [hit("Qwen shares soar", "https://b.example/shares", "Qwen stock"), hit("Qwen runs on small cards", "https://b.example/small", "Qwen on 4 GB"), hit("Claude gets a new model today", "https://c.example/model", "Claude and Qwen")]}
+        self.hub.news.look = lambda words, window, page, careful=False: next((v for k, v in had.items() if k in words), [])
+        self.hub.news.page = lambda url: ""
+        for v in had.values():
+            for r in v: r["content"] += ", as the people who made it said on Monday in a long note about it for all to see."
+        FakeModel.replies = [says("3, 2, 99"), says("1: new\n2: new"), says("HEADLINE: x\nSTORY: Small Qwen\nARTICLES: 1\nTEXT: It fits in 4 GB."), says("HEADLINE: x\nSTORY: New Claude\nARTICLES: 1\nTEXT: It is out.")]
+        jid = self.call(0, "/grevmind/v1/news/start", {"topics": [], "groups": [{"name": "AI", "words": ["Claude", "Qwen", "Claude"]}, {"name": "", "words": ["x"]}, "junk"]}, KEY)[1]["id"]
+        for _ in range(200):
+            got = self.call(0, "/grevmind/v1/news/state", {"id": jid}, KEY)[1]
+            if got["state"] in ("done", "failed"): break
+            time.sleep(0.05)
+        self.assertEqual([("AI", ["Small Qwen", "New Claude"])], [(t["topic"], [s["title"] for s in t["stories"]]) for t in got["topics"]])
+        asked = FakeModel.seen[0][1]["messages"][1]["content"]
+        self.assertNotIn("shares soar", asked); self.assertEqual(1, asked.count("new model")); self.assertIn("They follow: Claude, Qwen", asked)
+        self.assertNotIn("Claude gets", FakeModel.seen[2][1]["messages"][1]["content"])
+
+    def test_a_group_with_nothing_worth_telling_is_empty_and_one_that_failed_says_so(self):
+        self.hub.news.look = lambda *a, **k: [hit("Claude Monet show opens", "https://a.example/monet", "Claude Monet")]
+        FakeModel.replies = [says("NOTHING")]
+        self.assertEqual([], self.hub.news.group("AI", ["Claude"])["stories"])
+        def broken(*a, **k): raise OSError("no")
+        self.hub.news.look = broken
+        with self.assertRaises(LookupError): self.hub.news.group("AI", ["Claude", "Qwen"])
+
     def back(self, topics, period="week"):
         jid = self.call(0, "/grevmind/v1/news/roundup", {"topics": topics, "period": period}, KEY)[1]["id"]
         for _ in range(200):

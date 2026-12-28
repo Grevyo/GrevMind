@@ -481,7 +481,7 @@ class DeviceDoor(Base):
         if what == "confirm": return self.send(200, hub.pipeline.confirm(device, str(b.get("request_id"))))
         if not home: return self.send(403, {"error": "Only Grev Home does that."})
         if what == "research": return self.send(200, hub.research(device, b))
-        if what == "news/start": return self.send(200, {"id": hub.news.start(b.get("topics"), bool(b.get("careful")), b.get("skip") if isinstance(b.get("skip"), list) else ())})
+        if what == "news/start": return self.send(200, {"id": hub.news.start(b.get("topics"), bool(b.get("careful")), b.get("skip") if isinstance(b.get("skip"), list) else (), b.get("groups"))})
         if what == "news/roundup": return self.send(200, {"id": hub.news.roundup(b.get("topics"), b.get("period"))})
         if what == "news/state": return self.send(200, hub.news.state(b.get("id")))
         if what == "link/next": return self.send(200, {"job": hub.pipeline.tablet.next(float(b.get("wait", 25)), b.get("about"))})
