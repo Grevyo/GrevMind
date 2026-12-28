@@ -47,7 +47,8 @@ Measured on 28 December 2026 with a two-sentence answer. The voices are in `/med
 - Checked before it's sent back: every story needs a real article behind it, and a sentence with a figure that none of its articles give is left out. That can't catch a wrong word or a muddled link between two stories, so the sources are always shown.
 - Only articles dated in the last week count. One with no date is left out, and so is one whose own page says it's older.
 - Adverts, and pages that try to give the AI orders, are dropped before the model sees them.
-- Nothing is kept here for more than a short while: the tablet keeps the last seven.
+- Nothing is kept here for more than a short while: the tablet keeps the days, weeks and months.
+- A week's or month's (`news/roundup`) is made only from the daily stories the tablet sends, so nothing is searched for. The model is asked in steps: which stories follow on from which, which matter most, then each one by itself. Asked for it all at once, it put everything in one story. Each story is still checked for figures it wasn't given.
 - If a project has the card, the news waits for it (up to 45 minutes).
 
 Which model, tested on 28 December 2026 with the same instructions and the same articles (nine real topics and three made-up ones with traps in them):

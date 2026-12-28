@@ -99,6 +99,33 @@ class NewsTests(Base):
     def test_all_of_it_failing_is_not_the_same_as_no_news(self):
         self.found = {"Arsenal": None}; self.assertEqual("failed", self.make("Arsenal")["state"])
 
+    def back(self, topics, period="week"):
+        jid = self.call(0, "/grevmind/v1/news/roundup", {"topics": topics, "period": period}, KEY)[1]["id"]
+        for _ in range(200):
+            got = self.call(0, "/grevmind/v1/news/state", {"id": jid}, KEY)[1]
+            if got["state"] in ("done", "failed"): return got["topics"]
+            time.sleep(0.05)
+        self.fail("It never finished")
+
+    def test_a_look_back_joins_up_what_they_had_and_says_which(self):
+        had = [{"title": "Striker hurt", "summary": "He will miss 6 weeks.", "day": "Monday 21 December"}, {"title": "Tickets", "summary": "They go on sale.", "day": "Tuesday 22 December"}, {"title": "Striker back early", "summary": "He is back after 3 days.", "day": "Thursday 24 December"}]
+        FakeModel.replies = [says("1: new\n2: new\n3: same as 1"), says("STORY: Striker back sooner than feared\nTEXT: He was to miss 6 weeks, but was back on 24 December. It took 9 doctors.")]
+        a, b, c = self.back([{"topic": "Arsenal", "stories": had}, {"topic": "NHS", "stories": []}, {"topic": "space", "stories": had[:1]}])
+        self.assertEqual([("He was to miss 6 weeks, but was back on 24 December.", [0, 2]), ("They go on sale.", [1])], [(s["summary"], s["of"]) for s in a["stories"]])
+        self.assertEqual([], b["stories"]); self.assertEqual(("He will miss 6 weeks.", [0]), (c["stories"][0]["summary"], c["stories"][0]["of"]))
+        self.assertEqual("Striker back sooner than feared", a["headline"]); self.assertEqual(2, len(FakeModel.seen)); self.assertIn("Thursday 24 December", FakeModel.seen[1][1]["messages"][1]["content"]); self.assertNotIn("Tickets", FakeModel.seen[1][1]["messages"][1]["content"])
+
+    def test_events_are_kept_apart_and_none_is_lost(self):
+        self.assertEqual([[1, 3, 4], [2], [5]], news.events("1: new\n2: same as 9\n3: same as 1\n4: same as 3\nchat", 5))
+        with self.assertRaises(ValueError): news.events("I can't do that", 3)
+        # Only the most important, and one whose write-up can't be trusted is told by its newest story.
+        had = [{"title": f"Story {n}", "summary": f"It was number {n}.", "day": "Monday"} for n in range(9)]
+        FakeModel.replies = [says("1: new\n2: same as 1\n" + "\n".join(f"{n}: new" for n in range(3, 10))), says("7, 2, 1, 7"), says("STORY: One\nTEXT: There were 77 of them.")]
+        t = self.back([{"topic": "Arsenal", "stories": had}], "month")[0]
+        self.assertEqual(news.BOTH["month"], len(t["stories"])); self.assertEqual(("It was number 1.", [0, 1]), (t["stories"][0]["summary"], t["stories"][0]["of"]))
+        self.assertEqual([[7], [2]], [s["of"] for s in t["stories"][1:3]])
+        self.assertEqual(400, self.call(0, "/grevmind/v1/news/roundup", {"topics": [{"topic": "x"}], "period": "year"}, KEY)[0])
+
     def test_only_grev_home_can_ask_and_it_has_to_make_sense(self):
         self.assertEqual(401, self.call(0, "/grevmind/v1/news/start", {"topics": ["x"]}, "wrong")[0])
         for bad in ({}, {"topics": []}, {"topics": "Arsenal"}, {"topics": [str(n) for n in range(news.MOST + 1)]}): self.assertEqual(400, self.call(0, "/grevmind/v1/news/start", bad, KEY)[0])
