@@ -3,6 +3,7 @@ import hashlib, hmac, http.client, json, mimetypes, os, pathlib, re, secrets, sh
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .pipeline import Pipeline, Unavailable, answer
+from .projects import Projects
 from .robots import Robots
 from .store import FAMILY, PERMISSIONS, Store
 from .xiaozhi import HOSTS, Bridge
@@ -24,7 +25,7 @@ MCP_TOOLS = [
 
 class Models:
     """The models behind GrevMind. The first is what every device sees as the model name it already has."""
-    def __init__(self, store, config): self.store, self.config, self.missed, self.states, self.tries, self.trouble, self.turn = store, config, {}, {}, 0, None, threading.Lock()
+    def __init__(self, store, config): self.store, self.config, self.missed, self.states, self.tries, self.trouble, self.turn, self.work, self.pulsed = store, config, {}, {}, 0, None, threading.Lock(), None, 0.0
 
     def watch(self, every=4):
         """Notices a model that's gone before anyone asks it something, so nobody waits for one that isn't there."""
@@ -39,6 +40,42 @@ class Models:
     # ---- models that share one graphics card: only one is loaded at a time ("swap" in the config)
     def swaps(self, name): return bool((self.config["models"].get(name) or {}).get("swap"))
 
+    # ---- working on a project: its model has the card for a while, and the backup answers the house from the other card
+    def held(self):
+        """The model that should have the shared card now."""
+        return self.work["model"] if self.work else self.route()[0]
+
+    def begin(self, name):
+        if name not in self.config["models"]: raise ValueError("Choose a model that's set up.")
+        if not self.swaps(name): raise ValueError("That one is only the backup.")
+        with self.turn:
+            before = self.held(); self.pulsed = 0.0
+            self.work = {"model": name, "until": time.time() + self.config.get("work_minutes", 15) * 60} if name != self.route()[0] else None
+            if name != before or self.states.get(name) != "loaded": self.choose(name)
+
+    def carry_on(self):
+        if w := self.work: w["until"] = time.time() + self.config.get("work_minutes", 15) * 60
+
+    def end(self, trouble=None):
+        """The house's own model goes back in."""
+        with self.turn: self.back(trouble)
+
+    def back(self, trouble=None):
+        if self.work: self.work = None; self.choose(self.route()[0])
+        self.trouble = trouble
+
+    def pulse(self):
+        """While a project has the card, the backup is kept awake so the house isn't left waiting for it to load."""
+        other = self.fallback(self.route()[0])
+        if not other or time.time() - self.pulsed < 90: return
+        self.pulsed = time.time()
+        def nudge():
+            try:
+                conn, r = self.open(other[1], "POST", "/v1/chat/completions", json.dumps({"model": other[1].get("model"), "max_tokens": 1, "messages": [{"role": "user", "content": "."}]}).encode(), 90)
+                with closing(conn): r.read()
+            except (OSError, http.client.HTTPException): pass
+        threading.Thread(target=nudge, daemon=True).start()
+
     def choose(self, name):
         """Starts swapping to a model. Requests wait for it."""
         self.tries, self.trouble = 0, None
@@ -47,15 +84,17 @@ class Models:
             if self.swaps(n): self.missed[n] = 2
         self.states[name] = "loading"; self.load(name)
 
-    def settled(self, most=60):
-        """Waits for a model that's on its way in, so a swap doesn't wake the backup. One that isn't coming isn't waited for."""
-        end = time.time() + most
+    def settled(self, most=60, work=False):
+        """Waits for a model that's on its way in, so a swap doesn't wake the backup. One that isn't coming isn't waited for.
+        While a project has the card, the house is answered by the backup; `work` asks for the project's own."""
+        end, name = time.time() + most, self.route()[0]
+        if self.work and not work and self.swaps(name) and self.held() != name: return self.fallback(name) or self.route()
         while time.time() < end:
-            name = self.route()[0]
+            name = self.held() if work else self.route()[0]
             if not self.swaps(name) or self.tries > 3 or self.states.get(name) not in ("loading", "unloaded"): break
             time.sleep(0.2)
         if self.states.get(name) == "loaded": self.missed[name] = 0
-        return self.route()
+        return (name, self.config["models"][name]) if work else self.route()
 
     def load(self, name):
         try:
@@ -66,11 +105,14 @@ class Models:
     def keep(self):
         """Loads the chosen model whenever it isn't there, after a restart say. One that won't load gives way to the usual one."""
         with self.turn:
-            name = self.route()[0]
+            if self.work and self.work["until"] < time.time(): self.back()
+            if self.work: self.pulse()
+            name = self.held()
             if self.states.get(name) == "loaded": self.tries = 0
             elif self.states.get(name) == "unloaded" and "loading" not in self.states.values():  # one at a time: another on its way in goes first
                 self.tries += 1
-                if self.tries > 3 and name != "main":
+                if self.tries > 3 and self.work: self.back(f"{self.config['models'][name].get('label') or name} wouldn't load, so the usual model is back.")
+                elif self.tries > 3 and name != "main":
                     label = self.config["models"][name].get("label") or name; print(label, "wouldn't load", flush=True)
                     self.store.set("routes", (self.store.setting("routes") or {}) | {"default": "main"}); self.choose("main"); self.trouble = f"{label} wouldn't load, so GrevMind went back to the usual model."
                 elif self.tries <= 3 or self.tries % 15 == 0: self.load(name)
@@ -131,7 +173,7 @@ class Models:
 class Hub:
     def __init__(self, store, config):
         self.store, self.config = store, config
-        self.pipeline, self.models = Pipeline(store), Models(store, config)
+        self.pipeline, self.models, self.projects = Pipeline(store), Models(store, config), Projects(store)
         self.sessions, self.failed, self.linked = {}, [], {}
         self.lock, self.robots, self.bridges, self.said_lately = threading.Lock(), Robots(), {}, {}
         for d in store.rows("SELECT id FROM devices"):
@@ -244,6 +286,7 @@ class Hub:
         status = said if said in ("done", "failed", "needs_answer", "refused") else "failed" if b.get("source") == "error" else "done"
         result = answer(rid, status, str(b.get("reply") or "")[:2000], route="model" if b.get("source") in ("agent", "error") else "no model", changes=(b.get("changes") or [])[:50], actions=(b.get("actions") or [])[:20], sources=(b.get("sources") or [])[:10])
         self.store.finish(rid, status, result["route"], result["summary"], result, b["ms"] if isinstance(b.get("ms"), int) else None)
+        self.pipeline.memory.notice(b.get("member"), str(b.get("text") or ""), "said at home")
         return rid
 
     def mcp(self, device, m):
@@ -459,7 +502,7 @@ class ControlDoor(Base):
         hub = self.server.hub; url = urllib.parse.urlsplit(self.path); path = url.path
         if path == "/health": return self.send(200, {"status": "ok"})
         if method == "GET" and not path.startswith("/api/"): return self.page(path)
-        raw = self.body(200_000) if method == "POST" else b""
+        raw = self.body(2_000_000 if path == "/api/projects/write" else 200_000) if method == "POST" else b""
         if method == "POST":
             # Only this page may change things, whatever another site open in the same browser sends.
             origin = self.headers.get("Origin")
@@ -497,10 +540,22 @@ class ControlDoor(Base):
             found = s.row("SELECT * FROM requests WHERE id=?", what[9:])
             if not found: return self.send(404, {"error": "Not found"})
             return self.send(200, found | {"result": json.loads(found["result"] or "null"), "events": [e | {"data": json.loads(e["data"])} for e in s.rows("SELECT * FROM events WHERE request_id=? ORDER BY seq", found["id"])]})
-        if what == "memories": return self.send(200, s.rows("SELECT * FROM memories WHERE replaced_by IS NULL ORDER BY updated DESC"), (("Content-Disposition", "attachment; filename=grevmind-memories.json"),) if q.get("export") else ())
+        if what == "memories":
+            all_, keep = s.rows("SELECT * FROM memories WHERE replaced_by IS NULL ORDER BY updated DESC"), hub.pipeline.memory
+            if q.get("export"): return self.send(200, all_, (("Content-Disposition", "attachment; filename=grevmind-memories.json"),))
+            return self.send(200, {"memories": [m | {"before": keep.history(m["id"]), "linked": keep.linked(m, all_)} for m in all_], "waiting": keep.waiting(), "use": s.setting("memory_use"), "learn": s.setting("memory_learn")})
         if what == "devices": return self.send(200, hub.devices())
+        if what == "projects": return self.send(200, {"projects": hub.projects.all(), "work": hub.models.work})
+        if what.startswith("projects/"):
+            pid, _, more = what[9:].partition("/"); keep = hub.projects
+            if not more: return self.send(200, keep.open(pid) | {"work": hub.models.work, "held": hub.models.held(), "states": {n: hub.models.states.get(n) for n in hub.config["models"]}, "trouble": hub.models.trouble})
+            if more == "file": return self.send(200, keep.file(pid, q.get("path")))
+            if more == "talk": return self.send(200, keep.talk(pid, q.get("chat")))
+            if more == "export":
+                name = re.sub(r"[^A-Za-z0-9]+", "-", keep.one(pid)["name"]).strip("-") or "project"
+                return self.send_raw(200, keep.zip(pid), "application/zip", (("Content-Disposition", f"attachment; filename={name}.zip"),))
         if what == "models": 
-            return self.send(200, {"models": [m | {"check": s.setting("check:" + m["name"])} for m in hub.models.listed()], "chosen": hub.models.route()[0], "trouble": hub.models.trouble, "routes": {"fallback": hub.config.get("fallback")} | s.setting("routes"), "benchmarks": benchmarks(hub.config)})
+            return self.send(200, {"models": [m | {"check": s.setting("check:" + m["name"])} for m in hub.models.listed()], "chosen": hub.models.route()[0], "work": hub.models.work, "trouble": hub.models.trouble, "routes": {"fallback": hub.config.get("fallback")} | s.setting("routes"), "benchmarks": benchmarks(hub.config)})
         if what == "backups": return self.send(200, {"backups": s.backups(hub.config["backups"]) if hub.config.get("backups") else [], "version": hub.config.get("version", "dev"), "database": s.row("SELECT COUNT(*) n FROM requests")["n"]})
         if what == "settings": return self.send(200, {k: s.setting(k) for k in ("retention_days", "keep_words", "model_timeout", "tablet_timeout", "rate_per_minute")})
         if what == "live": return self.live(s, q)
@@ -532,7 +587,11 @@ class ControlDoor(Base):
         while kept[0]["role"] != "user": kept.pop(0)
         ask = {"messages": [{"role": "system", "content": "You are a helpful assistant. Answer in British English. Put code in fenced blocks and say which language it is. Say so when you aren't sure."}, *kept],
                "stream": True, "max_tokens": 2500, "temperature": 0.6, "top_p": 0.95, "chat_template_kwargs": {"enable_thinking": False}}
-        name, model = hub.models.settled(); conn = reply = None
+        self.stream_out(hub, ask)
+
+    def stream_out(self, hub, ask, first=None, done=None):
+        """Sends the model's words on as they come. `done` gets all of them, and whether it finished."""
+        name, model = hub.models.settled(work=True); conn = reply = None
         for name, model in [x for x in ((name, model), hub.models.fallback(name)) if x]:
             if hub.models.down(name): continue
             try: conn, reply = hub.models.open(model, "POST", "/v1/chat/completions", json.dumps(ask | {"model": model.get("model")}).encode(), hub.store.setting("model_timeout"))
@@ -541,11 +600,49 @@ class ControlDoor(Base):
             conn.close(); conn = None
         if not conn: return self.send(502, {"error": "No model answered. If one is loading, try again in half a minute."})
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store"); self.send_header("Connection", "close"); self.end_headers(); self.close_connection = True
+        said, ended = [], False
         try:
-            self.wfile.write(f"data: {json.dumps({'by': model.get('label') or name})}\n\n".encode()); self.wfile.flush()
-            while line := reply.readline(): self.wfile.write(line); self.wfile.flush()
+            self.wfile.write(f"data: {json.dumps({'by': model.get('label') or name} | (first or {}))}\n\n".encode()); self.wfile.flush()
+            while line := reply.readline():
+                if done and line.startswith(b"data: {"):
+                    try: c = json.loads(line[6:])["choices"][0]; said.append((c.get("delta") or {}).get("content") or ""); ended = ended or c.get("finish_reason") == "stop"
+                    except (ValueError, KeyError, IndexError): pass
+                self.wfile.write(line); self.wfile.flush()
         except (OSError, http.client.HTTPException): pass  # closing the line below stops the model too
-        finally: conn.close()
+        finally:
+            conn.close()
+            if done: done("".join(said), ended, model.get("label") or name)
+
+    def project(self, hub, what, b):
+        keep, pid = hub.projects, b.get("project")
+        if what == "save":
+            if b.get("model") and not hub.models.swaps(b["model"]): raise ValueError("Choose a model that's set up.")
+            return self.send(200, {"id": keep.save(pid, b.get("name"), b.get("about"), b.get("rules"), b.get("model") or None)})
+        p = keep.one(pid)
+        if what == "remove": keep.remove(pid)
+        elif what == "write": return self.send(200, {"path": keep.write(pid, b.get("path"), b["text"], "Suggested by the AI, and agreed to" if b.get("suggested") else "Saved by hand")})
+        elif what == "delete": keep.delete(pid, b.get("path"))
+        elif what == "undo": return self.send(200, {"outcome": keep.undo(pid, b.get("path"), b.get("seq"))})
+        elif what == "forget": keep.forget_chat(pid, b.get("chat"))
+        elif what == "start": hub.models.begin(p["model"] or hub.models.route()[0])
+        elif what == "finish": hub.models.end()
+        elif what == "ask":
+            notes, text, chat = bool(b.get("notes")), str(b.get("text") or "").strip(), str(b.get("chat") or "")
+            if notes: text = "Update the notes"
+            if not text: raise ValueError("Write something first.")
+            if len(text) > 8000: raise ValueError("That's too long to send at once. Put it in a file instead.")
+            if not re.fullmatch(r"c-[a-z0-9]{6,20}", chat): raise ValueError("That chat isn't right.")
+            files = b.get("files") or []
+            if not isinstance(files, list) or len(files) > 20 or any(not isinstance(f, str) for f in files): raise ValueError("Choose up to 20 files.")
+            messages, given = keep.ask(pid, chat, text, files, notes)
+            if p["model"] and hub.models.held() != p["model"]: hub.models.begin(p["model"])
+            hub.models.carry_on()
+            def done(said, ended, by):
+                hub.models.carry_on()
+                if said: keep.said(pid, chat, "user", text); keep.said(pid, chat, "assistant", said + ("" if ended else "\n\n(This was cut off.)"), by)
+            return self.stream_out(hub, {"messages": messages, "stream": True, "max_tokens": 2500, "temperature": 0.3, "top_p": 0.95, "chat_template_kwargs": {"enable_thinking": False}}, {"given": given}, done)
+        else: return self.send(404, {"error": "Not found"})
+        self.send(200, {"ok": True})
 
     def change(self, hub, what, b):
         s = hub.store
@@ -565,6 +662,8 @@ class ControlDoor(Base):
             return self.send(200, {"name": s.backup(hub.config["backups"])})
         if what == "logout":
             hub.sessions.pop(re.search(r"grevmind=([\w-]+)", self.headers["Cookie"])[1], None); return self.send(200, {"ok": True})
+        if what == "memories/restore": return self.send(200, {"id": hub.pipeline.memory.restore(b["id"], b["before"])})
+        if what == "memories/decide": return self.send(200, {"outcome": hub.pipeline.memory.decide(b["id"], b.get("yes") is True, b.get("text"))})
         if what == "memories/forget": return self.send(200, {"forgotten": hub.pipeline.memory.forget(b["id"])})
         if what == "devices/add":
             name = str(b.get("name") or "").strip()
@@ -599,13 +698,14 @@ class ControlDoor(Base):
         if what == "routes":
             if any(v and v not in hub.config["models"] for v in b.values()) or not b.get("default"): raise ValueError("Choose a model that's set up.")
             if b.get("fallback") and hub.models.swaps(b["fallback"]): raise ValueError("The backup has to be a model that's always loaded.")
-            with hub.models.turn: s.set("routes", {k: v for k, v in b.items() if k in ("default", "fallback") and v}); hub.models.choose(b["default"])
+            with hub.models.turn: s.set("routes", {k: v for k, v in b.items() if k in ("default", "fallback") and v}); hub.models.work or hub.models.choose(b["default"])
             return self.send(200, s.setting("routes"))
         if what == "chat": return self.chat(hub, b)
+        if what.startswith("projects/"): return self.project(hub, what[9:], b)
         if what == "settings":
             limits = {"retention_days": (1, 3650), "model_timeout": (10, 600), "tablet_timeout": (5, 600), "rate_per_minute": (1, 600)}
             for k, v in b.items():
-                if k == "keep_words" and isinstance(v, bool): continue
+                if k in ("keep_words", "memory_use", "memory_learn") and isinstance(v, bool): continue
                 if k not in limits or isinstance(v, bool) or not isinstance(v, (int, float)) or not limits[k][0] <= v <= limits[k][1]: raise ValueError(f"{k.replace('_', ' ')} isn't right.")
             for k, v in b.items(): s.set(k, v)
             return self.send(200, {"saved": True})

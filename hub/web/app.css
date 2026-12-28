@@ -24,3 +24,6 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#05070d;border:1px so
 .login{max-width:380px;margin:12vh auto}.login img{width:72px;display:block;margin-bottom:14px}.login form{flex-direction:column;align-items:stretch}
 @media(max-width:760px){header{flex-wrap:wrap;gap:0 12px;padding:8px 14px 0}nav{order:3;flex-basis:100%}nav a{min-height:44px;padding:0 10px}.live{margin-left:auto}main{padding:18px 14px 50px}details.req>summary{flex-wrap:wrap}details.req .words{flex-basis:100%;order:-1}}
 @media(prefers-reduced-motion:no-preference){a,button{transition:background .12s,border-color .12s}}
+.work{display:grid;grid-template-columns:minmax(260px,360px) minmax(0,1fr);gap:14px;align-items:start}.work form{margin-top:14px}.work label.check.grow{min-width:0;overflow-wrap:anywhere}details.card>summary{cursor:pointer;font-weight:600}details.card form{margin-top:12px}
+.diff div{white-space:pre-wrap;overflow-wrap:anywhere}.diff .plus{background:#34d39922;color:#a7f3d0}.diff .minus{background:#f8717122;color:#fecaca}.mono{font:13px/1.5 ui-monospace,Consolas,monospace}.note h3{font-size:15px;margin:14px 0 4px}.note p{margin:4px 0}.note .item{padding-left:10px}code{font:13px ui-monospace,Consolas,monospace;background:#05070d;padding:1px 4px}
+@media(max-width:900px){.work{grid-template-columns:1fr}}

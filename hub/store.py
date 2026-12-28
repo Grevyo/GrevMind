@@ -12,11 +12,13 @@ CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, kind
   created REAL NOT NULL, last_seen REAL, enabled INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL, text TEXT NOT NULL, source TEXT NOT NULL,
   confidence REAL NOT NULL, inferred INTEGER NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, last_used REAL, expires REAL, replaced_by TEXT);
+CREATE TABLE IF NOT EXISTS suggestions(id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, source TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS suggestions_no(mark TEXT PRIMARY KEY, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 VERSION = 1
 FAMILY = "family"
-DEFAULTS = {"retention_days": 90, "keep_words": True, "model_timeout": 110, "tablet_timeout": 100, "rate_per_minute": 30,
+DEFAULTS = {"retention_days": 90, "keep_words": True, "model_timeout": 110, "tablet_timeout": 100, "rate_per_minute": 30, "memory_use": True, "memory_learn": True,
             "routes": {"default": "main"}, "models": {}}
 PERMISSIONS = ("read", "write", "research", "memory")
 

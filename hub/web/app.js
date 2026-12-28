@@ -1,6 +1,6 @@
 "use strict";
 const main = document.querySelector("main"), nav = document.querySelector("nav"), liveBox = document.querySelector(".live");
-const PAGES = [["overview", "Overview"], ["live", "Live"], ["requests", "Requests"], ["models", "Models"], ["chat", "Chat"], ["memory", "Memory"], ["devices", "Devices"], ["try", "Try it"], ["settings", "Settings"]];
+const PAGES = [["overview", "Overview"], ["live", "Live"], ["requests", "Requests"], ["models", "Models"], ["chat", "Chat"], ["projects", "Projects"], ["memory", "Memory"], ["devices", "Devices"], ["try", "Try it"], ["settings", "Settings"]];
 const h = (tag, props = {}, ...kids) => {
   const [name, ...cls] = tag.split("."), e = document.createElement(name || "div");
   if (cls.length) e.className = cls.join(" ");
@@ -26,6 +26,38 @@ const running = (ok, yes = "Running", no = "Not running") => state(ok ? "good" :
 const talk = [];  // the Chat page's conversation: only in this tab, gone when it's closed
 // The page isn't on https, where browsers keep the newer way of copying to themselves.
 const copy = text => { const t = h("textarea", { value: text }); document.body.append(t); t.select(); const ok = document.execCommand("copy"); t.remove(); say(ok ? "Copied." : "Select it and copy it by hand."); };
+// A model's answer, with each block of code set apart. use(path, text) is offered for a whole file it suggests.
+const parts = (said, use) => { const all = said.split(/^```/m); return all.map((p, i) => {
+  if (i % 2 === 0) return p.trim() ? h("p.said", {}, p.trim()) : "";
+  const cut = p.indexOf("\n"), top = (cut < 0 ? p : p.slice(0, cut)).trim(), code = cut < 0 ? "" : p.slice(cut + 1).replace(/\n$/, ""), path = top.match(/path=["']?([^"'\s]+)/)?.[1], whole = i < all.length - 1;
+  return h("div.code", {}, h("div.row", {}, h("div.grow.dim", {}, path || top || "code"), h("button", { type: "button", onclick: () => copy(code) }, "Copy"), path && use && whole ? use(path, code + "\n") : ""), h("pre", {}, code)); }); };
+// Sends something to a model and adds its words to `a` as they come.
+async function listen(path, body, signal, a, draw) {
+  const r = await fetch("/api/" + path, { method: "POST", signal, headers: { "Content-Type": "application/json", "X-GrevMind": "1" }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "That didn't work.");
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader(); let left = "", ended;
+  for (;;) { const { done, value } = await reader.read(); if (done) break; left += value; const lines = left.split("\n"); left = lines.pop();
+    for (const l of lines) { if (!l.startsWith("data: {")) continue; const d = JSON.parse(l.slice(6)); if (d.by) { a.by = d.by; a.given = d.given; } const c = d.choices?.[0]; if (c?.delta?.content) a.content += c.delta.content; if (c?.finish_reason) ended = c.finish_reason; }
+    draw(); }
+  if (ended === "length") a.note = "It ran out of room. Ask it to carry on."; else if (!ended) a.note = "This was cut off.";
+}
+// What's different between two versions of a file, a line at a time.
+function changes(before, after) {
+  const a = before.split("\n"), b = after.split("\n"); let start = 0, end = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  const x = a.slice(start, a.length - end), y = b.slice(start, b.length - end), out = [];
+  if (x.length * y.length > 4e6) out.push(...x.map(l => ["-", l]), ...y.map(l => ["+", l]));
+  else { const t = Array.from({ length: x.length + 1 }, () => new Uint16Array(y.length + 1)); for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) t[i][j] = x[i] === y[j] ? t[i + 1][j + 1] + 1 : Math.max(t[i + 1][j], t[i][j + 1]);
+    let i = 0, j = 0; while (i < x.length || j < y.length) if (i < x.length && j < y.length && x[i] === y[j]) { out.push([" ", x[i++]]); j++; } else if (j >= y.length || (i < x.length && t[i + 1][j] >= t[i][j + 1])) out.push(["-", x[i++]]); else out.push(["+", y[j++]]); }
+  const all = [...a.slice(Math.max(0, start - 3), start).map(l => [" ", l]), ...out, ...a.slice(a.length - end, a.length - end + 3).map(l => [" ", l])], plus = out.filter(l => l[0] === "+").length, minus = out.filter(l => l[0] === "-").length;
+  return h("div", {}, h("p.dim", {}, plus || minus ? `${plus} line${plus === 1 ? "" : "s"} added, ${minus} taken out.` : "Nothing is different."), h("pre.diff", {}, all.map(([k, l]) => h("div" + (k === "+" ? ".plus" : k === "-" ? ".minus" : ""), {}, k + " " + l))));
+}
+// Enough Markdown to read a note, with its [[links]] to other notes.
+function markdown(text, follow) {
+  const line = t => t.split(/(\[\[[^\]\n]+\]\]|`[^`]+`|\*\*[^*]+\*\*)/).map(p => { const l = p.match(/^\[\[([^\]|]+)(?:\|([^\]]*))?\]\]$/); return l ? h("a", { href: "#", onclick: e => { e.preventDefault(); follow(l[1].trim()); } }, l[2] || l[1]) : /^`.+`$/.test(p) ? h("code", {}, p.slice(1, -1)) : /^\*\*.+\*\*$/.test(p) ? h("strong", {}, p.slice(2, -2)) : p; });
+  return h("div.note", {}, text.split(/^```/m).map((p, i) => i % 2 ? h("pre", {}, p.slice(p.indexOf("\n") + 1)) : p.split("\n").map(l => /^#+ /.test(l) ? h("h3", {}, line(l.replace(/^#+ /, ""))) : /^\s*[-*] /.test(l) ? h("div.item", {}, "• ", line(l.replace(/^\s*[-*] /, ""))) : l.trim() ? h("p", {}, line(l)) : "")));
+}
 const card = (title, ...kids) => h("section.card", {}, title && h("h2", {}, title), ...kids);
 const row = (left, right) => h("div.row", {}, h("div.grow", {}, left), h("div.end", {}, right));
 const field = (label, input, cls = "") => h("label" + cls, {}, label, input);
@@ -91,19 +123,11 @@ const views = {
   async chat() {
     const m = await api("models"), log = h("div"), text = h("textarea", { required: true, rows: 4, maxLength: 14000, placeholder: "Write a Python script that renames my photos by date" }), send = h("button.main", {}, "Send"), stop = h("button", { type: "button", hidden: true, onclick: () => halt?.abort() }, "Stop");
     const now = m.models.find(x => x.name === m.chosen); let halt;
-    const parts = said => said.split(/^```/m).map((p, i) => { if (i % 2 === 0) return p.trim() ? h("p.said", {}, p.trim()) : ""; const cut = p.indexOf("\n"), code = cut < 0 ? "" : p.slice(cut + 1).replace(/\n$/, "");
-      return h("div.code", {}, h("div.row", {}, h("div.grow.dim", {}, (cut < 0 ? p : p.slice(0, cut)).trim() || "code"), h("button", { type: "button", onclick: () => copy(code) }, "Copy")), h("pre", {}, code)); });
     const draw = () => log.replaceChildren(...talk.map(t => h("section.card" + (t.role === "user" ? ".me" : ""), {}, h("h2", {}, t.role === "user" ? "You" : t.by || "GrevMind"), t.role === "user" ? h("p.said", {}, t.content) : t.content ? parts(t.content) : h("p.dim", {}, "Thinking…"), t.note ? h("p.dim", {}, t.note) : "")));
     const ask = async () => {
       const mineNow = page; talk.push({ role: "user", content: text.value }); const sent = talk.filter(t => t.content).map(({ role, content }) => ({ role, content })), a = { role: "assistant", content: "" }; talk.push(a); text.value = ""; stop.hidden = false; draw(); halt = new AbortController();
       try {
-        const r = await fetch("/api/chat", { method: "POST", signal: halt.signal, headers: { "Content-Type": "application/json", "X-GrevMind": "1" }, body: JSON.stringify({ messages: sent }) });
-        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "That didn't work.");
-        const reader = r.body.pipeThrough(new TextDecoderStream()).getReader(); let left = "", ended;
-        for (;;) { const { done, value } = await reader.read(); if (done) break; left += value; const lines = left.split("\n"); left = lines.pop();
-          for (const l of lines) { if (!l.startsWith("data: {")) continue; const d = JSON.parse(l.slice(6)); if (d.by) a.by = d.by; const c = d.choices?.[0]; if (c?.delta?.content) a.content += c.delta.content; if (c?.finish_reason) ended = c.finish_reason; }
-          if (mineNow === page) draw(); }
-        if (ended === "length") a.note = "It ran out of room. Ask it to carry on."; else if (!ended) a.note = "This was cut off.";
+        await listen("chat", { messages: sent }, halt.signal, a, () => { if (mineNow === page) draw(); });
       } catch (e) { a.note = e.name === "AbortError" ? "Stopped." : e.message; } finally { stop.hidden = true; if (mineNow === page) draw(); }
     };
     show("Chat", "Talk straight to the model, for code and general questions. It knows nothing about the house and can't change anything.",
@@ -111,14 +135,26 @@ const views = {
       log, h("form", { onsubmit: act(ask) }, field("Message", text, ".wide"), send, stop, h("button", { type: "button", onclick: () => { halt?.abort(); talk.length = 0; draw(); } }, "Start again")));
     text.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!send.disabled) text.form.requestSubmit(send); } }); draw(); text.focus();
   },
+  async projects(id) {
+    if (id) return project(id);
+    const { projects: all } = await api("projects"), m = await api("models"), name = h("input", { required: true, maxLength: 80, placeholder: "GrevDots firmware" }), about = h("input", { maxLength: 1000, placeholder: "What it is, in a sentence" }), kinds = modelChoice(m, m.models.some(x => x.name === "nanbeige") ? "nanbeige" : "");
+    show("Projects", "Files, notes and chats that stay together, for working on something with the AI. It knows nothing about the house, and it can't change a file until you say so.",
+      h("form", { onsubmit: act(async () => { const r = await api("projects/save", { name: name.value, about: about.value, model: kinds.value }); location.hash = "projects/" + r.id; }) }, field("New project", name), field("About", about, ".wide"), field("Model", kinds), h("button.main", {}, "Create")),
+      all.length ? h("div.grid", {}, all.map(p => card(p.name, p.about ? h("p", {}, p.about) : "", h("p.dim", {}, `${p.files} file${p.files === 1 ? "" : "s"}, ${p.notes} note${p.notes === 1 ? "" : "s"}. Changed ${when(p.updated)}.`), h("a.button", { href: "#projects/" + p.id }, "Open")))) : h("p.empty", {}, "No projects yet. Name one above to start."));
+  },
   async memory() {
-    const [all, people] = [await api("memories"), {}]; const list = h("div"), q = h("input", { type: "search", oninput: () => draw() }), text = h("input", { required: true, maxLength: 400 }), owner = h("input", { placeholder: "Everyone" }), kind = select({}, [["fact", "Fact"], ["preference", "Preference"], ["dietary", "Food or allergy"], ["routine", "Routine"], ["device", "Device"]]);
-    const draw = () => { const found = all.filter(m => (m.text + m.owner + m.kind).toLowerCase().includes(q.value.toLowerCase())); list.replaceChildren(...(found.length ? found.map(m => { const line = h("div.row", {}, h("div.grow", {}, m.text, h("div.dim", {}, [m.owner === "family" ? "The household" : "Only " + m.owner, m.kind, m.inferred ? "worked out, not told" : m.source, "changed " + when(m.updated), "last used " + when(m.last_used)].join(" · "))),
+    const got = await api("memories"), all = got.memories, list = h("div"), q = h("input", { type: "search", oninput: () => draw() }), text = h("input", { required: true, maxLength: 400 }), owner = h("input", { placeholder: "Everyone" }), kind = select({}, [["fact", "Fact"], ["preference", "Preference"], ["dietary", "Food or allergy"], ["routine", "Routine"], ["device", "Device"]]);
+    const draw = () => { const found = all.filter(m => (m.text + m.owner + m.kind).toLowerCase().includes(q.value.toLowerCase())); list.replaceChildren(...(found.length ? found.map(m => { const line = h("div.row", {}, h("div.grow", {}, m.text, h("div.dim", {}, [m.owner === "family" ? "The household" : "Only " + m.owner, m.kind, m.inferred ? "worked out, not told" : m.source, "changed " + when(m.updated), "last used " + when(m.last_used)].join(" · ")),
+        m.linked.length ? h("div.dim", {}, "Goes with: ", m.linked.map(id => all.find(x => x.id === id)?.text).filter(Boolean).join("; ")) : "",
+        m.before.length ? h("details", {}, h("summary.dim", {}, `What it said before (${m.before.length})`), m.before.map(o => h("div.row", {}, h("div.grow", {}, o.text, h("div.dim", {}, when(o.updated))), h("button", { onclick: act(async () => { await api("memories/restore", { id: m.id, before: o.id }); say("Put back."); route(); }) }, "Put back")))) : ""),
       h("button", { onclick: () => { const v = h("input", { value: m.text, maxLength: 400 }); line.replaceChildren(h("form.grow", { onsubmit: act(async () => { await api("memories/correct", { id: m.id, text: v.value }); say("Corrected."); route(); }) }, field("What's right", v, ".wide"), h("button.main", {}, "Save"), h("button", { type: "button", onclick: route }, "Cancel"))); v.focus(); } }, "Correct"),
-      h("button.danger", { onclick: act(async () => { if (confirm(`Forget "${m.text}"? This can't be undone.`)) { await api("memories/forget", { id: m.id }); say("Forgotten."); route(); } }) }, "Forget")); return line; }) : [h("p.empty", {}, all.length ? "Nothing matches." : "Nothing is remembered yet. Say “remember that…” to a Dot, or add something here.")])); };
+      h("button.danger", { onclick: act(async () => { if (confirm(`Forget "${m.text}"? Its history and the requests that said it go too. This can't be undone, though a backup from the last week may still have it.`)) { await api("memories/forget", { id: m.id }); say("Forgotten."); route(); } }) }, "Forget")); return line; }) : [h("p.empty", {}, all.length ? "Nothing matches." : "Nothing is remembered yet. Say “remember that…” to a Dot, or add something here.")])); };
     show("Memory", "Lasting facts and preferences. Stock, lists and the calendar stay in Grev Home and are always read fresh.",
       h("form", { onsubmit: act(async () => { const r = await api("memories/add", { text: text.value, owner: owner.value.trim() || null, kind: kind.value }); say(r.outcome === "kept" ? "Already remembered." : "Remembered."); route(); }) }, field("Remember", text, ".wide"), field("For (GrevID)", owner), field("Kind", kind), h("button.main", {}, "Add")),
-      h("div.bar", {}, field("Search", q, ".wide"), h("a.button", { href: "/api/memories?export=1" }, "Export")), h("section.card", {}, list)); draw();
+      got.waiting.length ? card("Shall I remember these?", h("p.dim", {}, "Said in passing. None of them is used unless you say yes."), got.waiting.map(w => h("div.row", {}, h("div.grow", {}, w.text, h("div.dim", {}, [w.owner === "family" ? "The household" : "Only " + w.owner, w.source, when(w.at)].join(" · ")), w.replaces ? h("div.dim", {}, "Would replace: " + w.replaces) : ""),
+        h("button.main", { onclick: act(async () => { await api("memories/decide", { id: w.id, yes: true }); say("Remembered."); route(); }) }, "Yes"), h("button", { onclick: act(async () => { await api("memories/decide", { id: w.id, yes: false }); say("I won't ask about that again."); route(); }) }, "No")))) : "",
+      h("div.bar", {}, field("Search", q, ".wide"), h("a.button", { href: "/api/memories?export=1" }, "Export")), h("section.card", {}, list),
+      card("How it's used", [["memory_use", got.use, "Use memories when answering"], ["memory_learn", got.learn, "Suggest things said in passing, for you to agree to"]].map(([k, on, t]) => h("label.check", {}, h("input", { type: "checkbox", checked: on, onchange: act(async e => { await api("settings", { [k]: e.target.checked }); say("Saved."); }) }), t)))); draw();
   },
   async devices() {
     const all = await api("devices"), name = h("input", { required: true, maxLength: 40 }), kind = select({}, [["stackchan", "StackChan"], ["grevbot", "GrevBot"], ["other", "Something else"]]), result = h("div");
@@ -144,6 +180,68 @@ const views = {
       card("About", row("Version", b.version), row("Requests kept", b.database), row("Signed in", h("button", { onclick: act(async () => { await api("logout", {}); signIn(); }) }, "Sign out")))));
   }
 };
+
+const modelChoice = (m, chosen) => select({}, [["", "Same as the house"], ...m.models.filter(x => x.swap).map(x => [x.name, x.model])], chosen || "");
+const open = {};  // for each project: the files ticked, and the chat that's showing. Only in this tab
+async function project(id) {
+  const mine = page, at = open[id] ||= { ticked: new Set() }, models = await api("models"), label = n => models.models.find(x => x.name === n)?.model || n;
+  let p = await api("projects/" + id), talked = [], halt, busy = false;
+  const side = h("div"), panel = h("div"), log = h("div"), top = h("div"), given = h("p.dim", { role: "status" });
+  const text = h("textarea", { required: true, rows: 4, maxLength: 8000, placeholder: "What would you like to do?" }), send = h("button.main", {}, "Send"), stop = h("button", { type: "button", hidden: true, onclick: () => halt?.abort() }, "Stop");
+  const again = async () => { p = await api("projects/" + id); if (mine !== page) return; for (const f of at.ticked) if (!p.files.some(x => x.path === f)) at.ticked.delete(f); drawTop(); drawSide(); };
+  const post = (what, body = {}) => api("projects/" + what, { project: id, ...body });
+  const newChat = () => { at.chat = "c-" + Array.from(crypto.getRandomValues(new Uint8Array(6)), x => x.toString(16).padStart(2, "0")).join(""); talked = []; drawTalk(); };
+  const drawTop = () => {
+    const want = p.model || models.chosen, on = p.held === want, here = p.states[want] === "loaded", swap = p.model && p.model !== models.chosen;
+    top.replaceChildren(h("div.bar", {}, on ? state(here ? "good" : "warn", here ? `${label(want)} is ready` : `Loading ${label(want)}…`) : state("", `${label(want)} isn't loaded`), swap ? on ? h("button", { onclick: act(async () => { await post("finish"); say("The house has its own model back in about half a minute."); await again(); }) }, "Finish working") : h("button.main", { onclick: act(async () => { await post("start"); await again(); }) }, "Start working") : ""),
+      p.trouble ? h("p", {}, state("bad", p.trouble)) : "", swap ? h("p.dim", {}, "While you work, this model has the main graphics card, and the tablet and Dots are answered more slowly by the backup. It all goes back 15 minutes after your last message, or when you finish.") : "");
+    if (on && !here && !p.trouble) setTimeout(() => mine === page && again().catch(() => {}), 3000);
+  };
+  const kb = n => n < 1000 ? n + " letters" : Math.round(n / 1000) + " KB";
+  const listed = f => h("div.row", {}, h("label.check.grow", {}, h("input", { type: "checkbox", checked: at.ticked.has(f.path), "aria-label": "Show the AI " + f.path, onchange: e => { e.target.checked ? at.ticked.add(f.path) : at.ticked.delete(f.path); } }), h("span.grow", {}, f.path, h("span.dim", {}, " " + kb(f.size)))), h("button", { onclick: act(() => look(f.path)) }, "Open"));
+  const drawSide = () => {
+    const files = p.files.filter(f => !f.path.startsWith("notes/")), notes = p.files.filter(f => f.path.startsWith("notes/")), pick = h("input", { type: "file", multiple: true, hidden: true, onchange: act(e => add([...e.target.files])) }), folder = h("input", { type: "file", multiple: true, hidden: true, onchange: act(e => add([...e.target.files])) }); folder.webkitdirectory = true;
+    side.replaceChildren(card("Files", h("p.dim", {}, "Tick the ones the AI should read. About 250 lines fit at once."), files.length ? files.map(listed) : h("p.empty", {}, "None yet."), h("div.bar", {}, pick, folder, h("button", { onclick: () => pick.click() }, "Add files"), h("button", { onclick: () => folder.click() }, "Add a folder"), h("button", { onclick: () => edit("", "") }, "Write one"))),
+      card("Notes", h("p.dim", {}, "What's worth knowing about this project. The AI finds the ones that fit by itself."), notes.length ? notes.map(f => h("div.row", {}, h("div.grow", {}, f.path.slice(6).replace(/\.md$/, "")), h("button", { onclick: act(() => look(f.path)) }, "Read"))) : h("p.empty", {}, "None yet. After a chat, ask for them to be updated."),
+        p.check.length ? h("details", {}, h("summary.dim", {}, `${p.check.length} thing${p.check.length === 1 ? "" : "s"} to tidy`), p.check.map(c => h("div.row", {}, h("div.grow", {}, `${c.page} ${c.what}`)))) : "", h("div.bar", {}, h("button", { onclick: act(() => ask(true)) }, "Update from this chat"), h("button", { onclick: () => edit("notes/", "") }, "Write one"))),
+      card("Chats", p.chats.length ? p.chats.map(c => h("div.row", {}, h("div.grow", {}, c.first, h("div.dim", {}, when(c.at))), c.chat === at.chat ? h("span.dim", {}, "Showing") : h("button", { onclick: act(async () => { if (busy) return say("Let it finish first."); at.chat = c.chat; await loadTalk(); drawSide(); }) }, "Open"), h("button.danger", { "aria-label": "Delete chat: " + c.first, onclick: act(async () => { if (confirm("Delete this chat? This can't be undone.")) { await post("forget", { chat: c.chat }); if (c.chat === at.chat) newChat(); await again(); } }) }, "Delete"))) : h("p.empty", {}, "None yet.")), settings());
+  };
+  const settings = () => { const name = h("input", { value: p.name, required: true, maxLength: 80 }), about = h("textarea", { value: p.about, rows: 2, maxLength: 1000 }), rules = h("textarea", { value: p.rules, rows: 3, maxLength: 1000, placeholder: "Python 3.11. Keep functions short." }), kinds = modelChoice(models, p.model);
+    return h("details.card", {}, h("summary", {}, "Project settings"), h("form", { onsubmit: act(async () => { await post("save", { name: name.value, about: about.value, rules: rules.value, model: kinds.value }); say("Saved."); route(); }) }, field("Name", name, ".wide"), field("What it is", about, ".wide"), field("How to work on it", rules, ".wide"), field("Model", kinds), h("button.main", {}, "Save")),
+      h("div.bar", {}, h("a.button", { href: `/api/projects/${id}/export` }, "Download it all"), h("button.danger", { onclick: act(async () => { if (confirm(`Remove ${p.name}, with all its files, notes and chats? This can't be undone.`)) { await post("remove"); location.hash = "projects"; } }) }, "Remove project"))); };
+  const add = async files => {
+    const skip = /(^|\/)(\.git|node_modules|bin|obj|dist|build|__pycache__|\.venv|venv)\//, private_ = /(^|\/)(\.env(\..*)?|id_[a-z0-9]+|.*\.(pem|key|pfx|p12|kdbx))$/i; let done = 0; const left = [];
+    for (const f of files) { const path = (f.webkitRelativePath || f.name); if (skip.test("/" + path)) continue; if (private_.test(path)) { left.push(path + " (may hold keys)"); continue; }
+      if (f.size > 400000) { left.push(path + " (too big)"); continue; }
+      const body = await f.text(); if (body.includes("\0") || body.includes("\ufffd")) { left.push(path + " (not text)"); continue; }
+      try { await post("write", { path, text: body }); done++; } catch (e) { left.push(`${path} (${e.message})`); } }
+    say(`Added ${done} file${done === 1 ? "" : "s"}.${left.length ? ` Left out ${left.length}.` : ""}`); await again(); if (left.length) panel.replaceChildren(card("Left out", left.slice(0, 40).map(l => row(l, "")), h("button", { onclick: () => panel.replaceChildren() }, "Close")));
+  };
+  const look = async path => {
+    const f = await api(`projects/${id}/file?path=${encodeURIComponent(path)}`), note = path.startsWith("notes/");
+    panel.replaceChildren(card(path, note ? markdown(f.text, n => { const to = p.files.find(x => x.path.toLowerCase() === `notes/${n.toLowerCase()}.md`); to ? look(to.path).catch(e => say(e.message)) : edit(`notes/${n}.md`, `# ${n}\n`); }) : h("pre", {}, f.text),
+      h("div.bar", {}, h("button.main", { onclick: () => edit(path, f.text) }, "Edit"), h("button", { onclick: () => copy(f.text) }, "Copy"), f.earlier.length ? h("button", { onclick: act(async () => { const r = await post("undo", { path }); say(r.outcome === "removed" ? "It wasn't there before, so it's gone." : "Undone."); await again(); r.outcome === "removed" ? panel.replaceChildren() : await look(path); }) }, "Undo last change") : "", h("button.danger", { onclick: act(async () => { if (confirm(`Delete ${path}?`)) { await post("delete", { path }); panel.replaceChildren(card("Deleted", row(path, h("button", { onclick: act(async () => { await post("undo", { path }); await again(); await look(path); }) }, "Put it back")))); await again(); } }) }, "Delete"), h("button", { onclick: () => panel.replaceChildren() }, "Close")),
+      f.earlier.length ? h("details", {}, h("summary.dim", {}, `Changes (${f.earlier.length})`), f.earlier.map(e => h("div.row", {}, h("div.grow", {}, e.why, h("div.dim", {}, when(e.at))), h("button", { onclick: act(async () => { const r = await post("undo", { path, seq: e.seq }); say("Put back as it was."); await again(); r.outcome === "removed" ? panel.replaceChildren() : await look(path); }) }, "Go back to before this")))) : ""));
+    panel.scrollIntoView({ block: "nearest" });
+  };
+  const edit = (path, was) => { const name = h("input", { value: path, required: true, maxLength: 200, placeholder: "tools/rename.py" }), body = h("textarea", { value: was, rows: 18, spellcheck: path.startsWith("notes/") }); body.classList.add("mono");
+    panel.replaceChildren(card(was ? "Edit" : "Write", h("form", { onsubmit: act(async () => { const to = name.value.startsWith("notes/") && !/\.\w+$/.test(name.value) ? name.value + ".md" : name.value; if (to !== path && p.files.some(f => f.path === to) && !confirm(`There's already a ${to}. Replace it?`)) return; const r = await post("write", { path: to, text: body.value }); say("Saved."); await again(); await look(r.path); }) }, field("Path", name, ".wide"), field("Text", body, ".wide"), h("button.main", {}, "Save"), h("button", { type: "button", onclick: () => panel.replaceChildren() }, "Cancel")))); body.focus(); panel.scrollIntoView({ block: "nearest" }); };
+  const use = (path, code) => h("button.main", { type: "button", onclick: act(async () => {
+    const was = p.files.some(f => f.path === path) ? (await api(`projects/${id}/file?path=${encodeURIComponent(path)}`)).text : null, short = was && code.length < was.length * 0.6;
+    panel.replaceChildren(card(was == null ? `Add ${path}?` : `Change ${path}?`, short ? h("p", {}, state("warn", "This is much shorter than what's there. The AI may have left some of it out.")) : "", changes(was ?? "", code),
+      h("div.bar", {}, h("button.main", { onclick: act(async () => { const r = await post("write", { path, text: code, suggested: true }); say("Saved. You can undo it."); await again(); await look(r.path); }) }, "Apply"), h("button", { onclick: () => panel.replaceChildren() }, "Leave it")))); panel.scrollIntoView({ block: "nearest" }); }) }, "Review");
+  const drawTalk = () => log.replaceChildren(...(talked.length ? talked.map(t => h("section.card" + (t.role === "user" ? ".me" : ""), {}, h("h2", {}, t.role === "user" ? "You" : t.by || "The AI"), t.role === "user" ? h("p.said", {}, t.content) : t.content ? parts(t.content, use) : h("p.dim", {}, "Reading…"), t.note ? h("p.dim", {}, t.note) : "")) : [h("p.empty", {}, "Ask about your files, or for something new. Code this small a model writes needs checking before you rely on it.")]));
+  const loadTalk = async () => { talked = (await api(`projects/${id}/talk?chat=${at.chat}`)).map(t => ({ role: t.role, content: t.text, by: t.model })); drawTalk(); };
+  const ask = async notes => {
+    if (busy) return say("Let it finish first."); if (notes && !talked.length && !at.ticked.size) return say("Chat first, or tick a file to make notes from.");
+    const body = { chat: at.chat, text: text.value, files: [...at.ticked], notes: !!notes }, a = { role: "assistant", content: "" }; talked.push({ role: "user", content: notes ? "Update the notes" : text.value }, a); if (!notes) text.value = ""; busy = true; stop.hidden = false; halt = new AbortController(); drawTalk(); given.textContent = "";
+    try { await listen("projects/ask", { project: id, ...body }, halt.signal, a, () => { if (mine !== page) return; const g = a.given; if (g) given.textContent = [g.read.length && "Read " + g.read.join(", "), g.part.length && "only part of " + g.part.join(", "), g.left.length && "no room for " + g.left.join(", ")].filter(Boolean).join("; ") + (g.read.length + g.part.length + g.left.length ? "." : ""); drawTalk(); }); }
+    catch (e) { a.note = e.name === "AbortError" ? "Stopped." : e.message; } finally { busy = false; stop.hidden = true; if (mine === page) { drawTalk(); await again().catch(() => {}); } }
+  };
+  show(p.name, p.about, h("p", {}, h("a", { href: "#projects" }, "All projects")), top, h("div.work", {}, side, h("div", {}, panel, log, given, h("form", { onsubmit: act(() => ask()) }, field("Message", text, ".wide"), send, stop, h("button", { type: "button", onclick: () => busy ? say("Let it finish first.") : (newChat(), drawSide()) }, "New chat")))));
+  text.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) text.form.requestSubmit(send); } });
+  at.chat ? await loadTalk() : p.chats.length ? (at.chat = p.chats[0].chat, await loadTalk()) : newChat(); drawTop(); drawSide();
+}
 
 function line(d) {
   const address = h("input", { type: "password", autocomplete: "off", placeholder: d.line.set ? "Saved" : "wss://…" }), set = on => act(async () => { if (on && !confirm("StackChan's questions and GrevMind's answers will pass through Xiaozhi's cloud. Turn it on?")) return; await api("devices/line", { id: d.id, on, address: address.value }); setTimeout(route, 1500); });

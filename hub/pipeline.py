@@ -1,14 +1,13 @@
 """The one way in: every device's request comes through here, is recorded as it goes, and gets a result made of what really happened."""
 import collections, json, queue, re, secrets, threading, time, urllib.error, urllib.request
-from .memory import FAMILY, Memory, words
+from .memory import FAMILY, Memory, kind_of, words
 
 CALL = r"(?i)^\W*(?:(?:hey|ok|okay)\s+)?(?:grev(?:mind)?[,!]?\s+)?(?:(?:can|could)\s+you\s+)?(?:please\s+)?"
 REMEMBER = re.compile(CALL + r"remember\s+(?!to\b|when\b|the\s+time\b)(?:that\s+)?(?P<what>.+)$")
-FORGET = re.compile(CALL + r"forget\s+(?:that|about)\s+(?P<what>.+)$")
+FORGET = re.compile(CALL + r"forget\s+(?:(?:that|about)\s+|(?=(?:my|our)\s+(?:favourite|birthday|nickname|middle name|job|shoe size|bin day)\b))(?P<what>.+)$")
+CORRECT = re.compile(r"(?i)^\W*(?:(?:no|actually|sorry|wait)[,.]?\s+)+(?:it['’]?s|it is|make (?:that|it))\s+(?P<value>.+?)(?:\s+now)?[.!]*$")
 RECALL = re.compile(CALL + r"what\s+do\s+you\s+(?:remember|know)\s+about\s+(?:me|us)\b")
 YES_WITHIN = 120
-DIET = re.compile(r"(?i)\b(allerg\w+|intoleran\w+|vegetarian|vegan|coeliac|gluten|halal|kosher|dairy[- ]free|diabetic)\b")
-LIKES = re.compile(r"(?i)\b(like|love|hate|prefer|favourite|don't like|can't stand)s?\b")
 
 
 class Unavailable(Exception): pass
@@ -102,7 +101,7 @@ class Pipeline:
         if m := REMEMBER.match(text):
             if "memory" not in may: return answer(rid, "refused", "This device isn't allowed to change what I remember.")
             what = m["what"].rstrip(".!")
-            kind = "dietary" if DIET.search(what) else "preference" if LIKES.search(what) else "fact"
+            kind = kind_of(what)
             if dry: return answer(rid, "planned", f"Would remember: {what}.", route="memory")
             try: mid, outcome = self.memory.add(member or FAMILY, what, kind, source=f"told on {device['name']}")
             except ValueError as e: return answer(rid, "refused", str(e), route="memory")
@@ -111,12 +110,17 @@ class Pipeline:
         if (f := FORGET.match(text)) or RECALL.match(text):
             if "memory" not in may: return answer(rid, "refused", "This device isn't allowed to see what I remember.")
             return self.forget(rid, f["what"].rstrip(".!?"), member, dry) if f else self.recall(rid, member)
+        before = next((str(x.get("content") or "") for x in reversed(history) if isinstance(x, dict) and x.get("role") == "user"), "")
+        if "memory" in may and not dry and before and (c := CORRECT.match(text)) and (now := self.memory.correction(member, c["value"], before)):
+            self.store.event(rid, "memory", {"outcome": "replaced", "for": member or FAMILY})
+            return answer(rid, "done", f"Got it: {now}.", route="memory", changes=["Memory replaced"])
         if "read" not in may: return answer(rid, "refused", "This device isn't allowed to ask about the house.")
         remembered = self.memory.relevant(member, text) if "memory" in may else []
         if remembered: self.store.event(rid, "memories", {"used": [{"id": x["id"], "text": x["text"]} for x in remembered]})
         self.store.event(rid, "sent", {"to": "Grev Home", "read_only": "write" not in may or dry})
         done = self.tablet.ask({"kind": "ask", "request": rid, "text": text, "member": member, "history": history[-8:], "readOnly": "write" not in may or dry, "dry": dry, "direct": direct,
                                 "research": "research" in may, "remembered": [x["text"] for x in remembered]}, self.store.setting("tablet_timeout"))
+        if "memory" in may and not dry: self.memory.notice(member, text, f"said on {device['name']}")
         return self.settle(rid, device, done)
 
     def settle(self, rid, device, done):
@@ -160,4 +164,4 @@ class Pipeline:
         one = (exact or best)[0]
         if dry: return answer(rid, "planned", f"Would forget: {one['text']}.", route="memory")
         self.memory.forget(one["id"]); self.store.event(rid, "memory", {"outcome": "forgotten", "id": one["id"]})
-        return answer(rid, "done", f"I've forgotten that {one['text']}.", route="memory", changes=["Memory forgotten"])
+        return answer(rid, "done", f"I've forgotten about {re.sub(r'(?i)^my ', 'your ', what)}.", route="memory", changes=["Memory forgotten"])

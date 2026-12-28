@@ -137,5 +137,43 @@ class MemoryCase(HubCase):
         r = self.pipe.handle(self.device, "Remember that Ava is allergic to nuts")
         self.assertEqual(("done", "memory"), (r["status"], r["route"])); self.assertEqual("dietary", self.memory.visible(None)[0]["kind"])
 
+    def test_a_new_answer_takes_the_old_ones_place_and_the_old_one_is_kept_as_history(self):
+        self.memory.add("GH-1", "my favourite colour is blue", "preference"); new, how = self.memory.add("GH-1", "my favourite colour is green", "preference")
+        self.assertEqual("replaced", how); self.assertEqual(["my favourite colour is green"], [m["text"] for m in self.memory.visible("GH-1")])
+        self.memory.correct(new, "my favourite colour is red")
+        self.assertEqual({"my favourite colour is green", "my favourite colour is blue"}, {m["text"] for m in self.memory.history(new)})
+        blue = next(m for m in self.memory.history(new) if "blue" in m["text"]); self.memory.restore(new, blue["id"])
+        self.assertEqual(["my favourite colour is blue"], [m["text"] for m in self.memory.visible("GH-1")])
+        self.assertTrue(self.memory.forget(new)); self.assertEqual([], self.store.rows("SELECT * FROM memories"))
+
+    def test_different_facts_about_one_person_are_both_kept(self):
+        self.memory.add("GH-1", "my sister is a nurse"); self.memory.add("GH-1", "my sister is allergic to nuts", "dietary"); self.memory.add(FAMILY, "Ava's favourite colour is pink", "preference"); self.memory.add(FAMILY, "Sam's favourite colour is blue", "preference")
+        self.assertEqual(4, len(self.memory.visible("GH-1")))
+
+    def test_whats_said_in_passing_waits_for_a_yes(self):
+        put = lambda text, who="GH-1": self.memory.notice(who, text, "said at home")
+        self.assertTrue(put("Hey GrevMind, I really like jazz")); self.assertIsNone(put("I really like jazz")); self.assertEqual([], self.memory.visible("GH-1")); self.assertEqual([], self.memory.relevant("GH-1", "play some jazz"))
+        for text in ("do I like jazz?", "I like the look of my password 1234", "my favourite tablets are the blue ones", "add milk to the shopping list", "I never want to see my therapist"): self.assertIsNone(put(text), text)
+        self.assertIsNone(put("my favourite colour is blue", None)); self.assertTrue(put("Ava is allergic to nuts", None))
+        jazz = next(s for s in self.memory.waiting() if "jazz" in s["text"]); self.assertEqual("added", self.memory.decide(jazz["id"], True)); self.assertEqual(1, len(self.memory.relevant("GH-1", "play some jazz")))
+        nuts = self.memory.waiting()[0]; self.assertEqual("no", self.memory.decide(nuts["id"], False)); self.assertIsNone(put("Ava is allergic to nuts", None)); self.assertEqual([], self.memory.waiting())
+        self.store.set("memory_learn", False); self.assertIsNone(put("I love curry"))
+
+    def test_a_suggestion_says_what_it_would_replace(self):
+        self.memory.add("GH-1", "my favourite colour is blue", "preference"); self.memory.notice("GH-1", "my favourite colour is green", "said at home")
+        self.assertEqual("my favourite colour is blue", self.memory.waiting()[0]["replaces"]); self.assertEqual("my favourite colour is blue", self.memory.visible("GH-1")[0]["text"])
+
+    def test_the_whole_favourite_colour_conversation(self):
+        p, me = Pipeline(self.store), {"id": "dot", "name": "Dot", "permissions": ["read", "write", "memory"]}; say = lambda text, *before: p.handle(me, text, "GH-1", history=[{"role": "user", "content": b} for b in before])
+        known = lambda: [m["text"] for m in p.memory.relevant("GH-1", "What's my favourite colour?")]
+        self.assertEqual("done", say("Remember that my favourite colour is blue.")["status"]); self.assertEqual(["my favourite colour is blue"], known())
+        self.assertEqual("Got it: my favourite colour is green.", say("Actually, it's green now.", "What's my favourite colour?")["summary"]); self.assertEqual(["my favourite colour is green"], known())
+        self.assertEqual("I've forgotten about your favourite colour.", say("Forget my favourite colour.")["summary"]); self.assertEqual([], known())
+        kept = json.dumps(self.store.rows("SELECT * FROM memories") + self.store.rows("SELECT * FROM requests") + self.store.rows("SELECT * FROM events")); self.assertNotIn("blue", kept); self.assertNotIn("green", kept)
+        self.assertEqual("unavailable", say("forget my dentist appointment")["status"])  # the calendar's, not a memory
+
+    def test_it_can_be_told_not_to_use_them(self):
+        self.memory.add("GH-1", "I hate mushrooms", "preference"); self.store.set("memory_use", False); self.assertEqual([], self.memory.relevant("GH-1", "mushrooms?"))
+
 
 if __name__ == "__main__": unittest.main()
