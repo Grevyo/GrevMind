@@ -27,9 +27,10 @@ const talk = [];  // the Chat page's conversation: only in this tab, gone when i
 // The page isn't on https, where browsers keep the newer way of copying to themselves.
 const copy = text => { const t = h("textarea", { value: text }); document.body.append(t); t.select(); const ok = document.execCommand("copy"); t.remove(); say(ok ? "Copied." : "Select it and copy it by hand."); };
 // A model's answer, with each block of code set apart. use(path, text) is offered for a whole file it suggests.
-const parts = (said, use) => { const all = said.split(/^```/m); return all.map((p, i) => {
+// `known` works out which file a block is for when the model forgets to say.
+const parts = (said, use, known) => { const all = said.split(/^```/m); return all.map((p, i) => {
   if (i % 2 === 0) return p.trim() ? h("p.said", {}, p.trim()) : "";
-  const cut = p.indexOf("\n"), top = (cut < 0 ? p : p.slice(0, cut)).trim(), code = cut < 0 ? "" : p.slice(cut + 1).replace(/\n$/, ""), path = top.match(/path=["']?([^"'\s]+)/)?.[1], whole = i < all.length - 1;
+  const cut = p.indexOf("\n"), top = (cut < 0 ? p : p.slice(0, cut)).trim(), code = cut < 0 ? "" : p.slice(cut + 1).replace(/\n$/, ""), path = top.match(/path=["']?([^"'\s]+)/)?.[1] || known?.(top, said), whole = i < all.length - 1;
   return h("div.code", {}, h("div.row", {}, h("div.grow.dim", {}, path || top || "code"), h("button", { type: "button", onclick: () => copy(code) }, "Copy"), path && use && whole ? use(path, code + "\n") : ""), h("pre", {}, code)); }); };
 // Sends something to a model and adds its words to `a` as they come.
 async function listen(path, body, signal, a, draw) {
@@ -230,7 +231,10 @@ async function project(id) {
     const was = p.files.some(f => f.path === path) ? (await api(`projects/${id}/file?path=${encodeURIComponent(path)}`)).text : null, short = was && code.length < was.length * 0.6;
     panel.replaceChildren(card(was == null ? `Add ${path}?` : `Change ${path}?`, short ? h("p", {}, state("warn", "This is much shorter than what's there. The AI may have left some of it out.")) : "", changes(was ?? "", code),
       h("div.bar", {}, h("button.main", { onclick: act(async () => { const r = await post("write", { path, text: code, suggested: true }); say("Saved. You can undo it."); await again(); await look(r.path); }) }, "Apply"), h("button", { onclick: () => panel.replaceChildren() }, "Leave it")))); panel.scrollIntoView({ block: "nearest" }); }) }, "Review");
-  const drawTalk = () => log.replaceChildren(...(talked.length ? talked.map(t => h("section.card" + (t.role === "user" ? ".me" : ""), {}, h("h2", {}, t.role === "user" ? "You" : t.by || "The AI"), t.role === "user" ? h("p.said", {}, t.content) : t.content ? parts(t.content, use) : h("p.dim", {}, "Reading…"), t.note ? h("p.dim", {}, t.note) : "")) : [h("p.empty", {}, "Ask about your files, or for something new. Code this small a model writes needs checking before you rely on it.")]));
+  // Only when it's plain: one project file is named in the answer, and the code is in that file's language.
+  const known = (top, said) => { const kinds = { python: "py", py: "py", javascript: "js", js: "js", typescript: "ts", ts: "ts", html: "html", css: "css", json: "json", yaml: "ya?ml", bash: "sh", sh: "sh", cpp: "(cpp|h|hpp|ino)", c: "(c|h)", csharp: "cs", cs: "cs", markdown: "md", sql: "sql", powershell: "ps1" }, end = kinds[top.toLowerCase()]; if (!end) return;
+    const named = p.files.filter(f => new RegExp(`\\.${end}$`, "i").test(f.path) && (said.includes(f.path) || said.includes(f.path.split("/").at(-1)))); return named.length === 1 && said.split(/^```/m).length === 3 ? named[0].path : undefined; };
+  const drawTalk = () => log.replaceChildren(...(talked.length ? talked.map(t => h("section.card" + (t.role === "user" ? ".me" : ""), {}, h("h2", {}, t.role === "user" ? "You" : t.by || "The AI"), t.role === "user" ? h("p.said", {}, t.content) : t.content ? parts(t.content, use, known) : h("p.dim", {}, "Reading…"), t.note ? h("p.dim", {}, t.note) : "")) : [h("p.empty", {}, "Ask about your files, or for something new. Code this small a model writes needs checking before you rely on it.")]));
   const loadTalk = async () => { talked = (await api(`projects/${id}/talk?chat=${at.chat}`)).map(t => ({ role: t.role, content: t.text, by: t.model })); drawTalk(); };
   const ask = async notes => {
     if (busy) return say("Let it finish first."); if (notes && !talked.length && !at.ticked.size) return say("Chat first, or tick a file to make notes from.");

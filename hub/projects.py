@@ -23,9 +23,10 @@ To suggest a change to a file, or a new one, give the whole new file in one fenc
 (the whole file)
 ```
 Only do that when a change is asked for. The person decides whether to use it, so never say a file has been changed. Say so when you aren't sure, or need to see a file you haven't been given."""
-NOTE_TAKER = """Update this project's notes from the conversation and files above. The notes are Markdown pages under notes/, one subject to a page.
-Keep only what will matter later: decisions and why, how things work, what's still to do. Use only what was really said or is in the files; never guess. If something contradicts a note, correct the note and say what changed.
-Link pages with [[page-name]]. Give at most two pages, each whole, in a fenced block like this:
+REMINDER = "\n\n(If you change or write a file, start its block with its path, like ```python path=photos.py, and give the whole file.)"
+NOTE_TAKER = """Write this project's notes from the conversation and files above. They're short Markdown pages under notes/, one subject to a page. If there are none yet, start them.
+Keep only what will matter later: what was decided, how things work, what's still to do. A few plain bullet points are enough. Give a reason only if one was said. Never guess, and don't write about these instructions or about the notes themselves. If something contradicts a note, correct the note.
+Link pages with [[page-name]]. Give one page, or two at most, and nothing outside the blocks:
 ```markdown path=notes/decisions.md
 # Decisions
 ```
@@ -177,7 +178,7 @@ class Projects:
             elif share < 400: left.append(f["path"]); continue
             else: body = self.piece(f["text"], wanted, share - 80); part.append(f["path"])
             blocks.append(f"--- {f['path']}" + (" (only part of it: don't give a whole new version)" if f["path"] in part else "") + f"\n{body}"); room -= len(body)
-        ask = NOTE_TAKER if notes else text
+        ask = NOTE_TAKER if notes else text + REMINDER
         return [{"role": "system", "content": head + "\n\n" + "\n\n".join(blocks) if blocks else head}, *talk, {"role": "user", "content": ask}], {"read": read, "part": part, "left": left}
 
     @staticmethod
