@@ -11,7 +11,10 @@ class FakeModel(http.server.BaseHTTPRequestHandler):
     def do_GET(self): self.out(200, {"data": [{"id": "gm-home-1"}], "status": "ok"})
     def do_POST(self):
         FakeModel.seen.append((self.headers.get("Authorization"), json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
-        self.out(*FakeModel.replies.pop(0))
+        reply = FakeModel.replies.pop(0)
+        if callable(reply): reply = reply()  # one that takes its time
+        try: self.out(*reply)
+        except OSError: pass  # nobody waited for it
     def out(self, status, data):
         raw = json.dumps(data).encode(); self.send_response(status); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
 

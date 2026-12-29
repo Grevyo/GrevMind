@@ -1,4 +1,4 @@
-import time, unittest
+import os, time, unittest
 from unittest import mock
 from hub import news
 from tests.test_hub_server import KEY, FakeModel, ServerCase as Base, says
@@ -144,6 +144,20 @@ class NewsTests(Base):
             if self.hub.news.state(jid)["state"] == "done": break
             time.sleep(0.05)
         self.assertEqual(1, len(FakeModel.seen))
+
+    @unittest.skipIf(os.name == "nt", "Windows only ends the call when the model answers")
+    def test_someone_talking_comes_first_and_the_news_goes_on_afterwards(self):
+        self.found = {"Arsenal": [hit("Arsenal win", "https://a.example/1")]}; mock.patch("hub.server.QUIET", 0.3).start()
+        def slow(): time.sleep(5); return says("TITLE: Too late\nSHORT: Nobody waited.")
+        FakeModel.replies = [slow, says("It's ten past nine."), says(WROTE)]
+        jid = self.hub.news.start(["Arsenal"]); time.sleep(0.4); self.assertEqual(1, len(FakeModel.seen)); began = time.time()
+        ask = {"messages": [{"role": "user", "content": "[Tuesday]\nwhat time is it\n[Those words came from a microphone that sometimes switches on by itself.]"}]}
+        self.assertEqual("It's ten past nine.", self.call(0, "/v1/chat/completions", ask, KEY)[1]["choices"][0]["message"]["content"])
+        time.sleep(0.1); self.assertEqual(2, len(FakeModel.seen))  # it lets them finish
+        while self.hub.news.state(jid)["state"] != "done" and time.time() - began < 5: time.sleep(0.05)
+        self.assertLess(time.time() - began, 4); self.assertEqual(3, len(FakeModel.seen)); self.assertIsNone(self.hub.models.aside)
+        self.assertEqual("They won 2-1 on Sunday.", self.hub.news.state(jid)["topics"][0]["stories"][0]["summary"])
+        self.assertEqual("what time is it", self.hub.store.row("SELECT text FROM requests")["text"])
 
     def test_a_page_that_says_it_is_old_is_left_out(self):
         self.found = {"Arsenal": [hit("Arsenal win", "https://a.example/1")]}; self.hub.config["research"] = {"url": f"http://127.0.0.1:{self.model.server_port}", "key": "k"}

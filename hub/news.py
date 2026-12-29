@@ -539,9 +539,8 @@ class News:
     # ---- writing it up
     def ask(self, asked, model):
         body = {"model": model.get("model"), "messages": asked, "temperature": 0.2, "top_p": 0.9, "max_tokens": 1100, "chat_template_kwargs": {"enable_thinking": False}}
-        conn, r = self.hub.models.open(model, "POST", "/v1/chat/completions", json.dumps(body).encode(), 240)
-        with closing(conn): data = r.read()
-        if r.status != 200: raise OSError(f"the model answered {r.status}")
+        status, data = self.hub.models.behind(model, "/v1/chat/completions", json.dumps(body).encode(), 240)
+        if status != 200: raise OSError(f"the model answered {status}")
         return json.loads(data)["choices"][0]["message"]["content"]
 
     def write(self, asked, read):

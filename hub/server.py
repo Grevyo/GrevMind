@@ -1,6 +1,6 @@
 """GrevMind's two doors: the devices' API (with the models behind it, on the address Grev Home already uses) and the Control Centre, on its own port."""
 import base64, hashlib, hmac, http.client, json, mimetypes, os, pathlib, re, secrets, shutil, socket, sqlite3, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
-from contextlib import closing
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .news import News
 from .pipeline import Pipeline, Unavailable, answer
@@ -11,8 +11,10 @@ from .xiaozhi import HOSTS, Bridge
 
 WEB = pathlib.Path(__file__).parent / "web"
 STARTED = time.time()
+QUIET = 4  # seconds after someone's request before the news goes on: they may not have finished
 MODEL_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/models", "/v1/embeddings")
 ASKED = re.compile(r"^\[[^\]\n]{5,4000}\]\n")  # the date and family Grev Home puts before the question
+HEARD = re.compile(r"\n\[Those words came from a microphone[^\]]*\]\s*$")  # and what it says after one a Dot heard
 MCP_TOOLS = [
     {"name": "ask_home", "description": "Ask GrevMind to look something up or do something at home: the calendar, shopping list, food and supplies, meals, chores, reminders, timers, weather, music and smart home. "
      "Pass on the person's words as they said them, including days and times. Say only what the result says; if status isn't 'done', nothing more was done.",
@@ -24,9 +26,15 @@ MCP_TOOLS = [
 ]
 
 
+def hang_up(conn):
+    """Ends a call another thread is waiting on. The model stops writing when nobody's there."""
+    try: conn.sock.shutdown(socket.SHUT_RDWR)
+    except (OSError, AttributeError): pass
+
+
 class Models:
     """The models behind GrevMind. The first is what every device sees as the model name it already has."""
-    def __init__(self, store, config): self.store, self.config, self.missed, self.states, self.tries, self.trouble, self.turn, self.work, self.pulsed = store, config, {}, {}, 0, None, threading.Lock(), None, 0.0
+    def __init__(self, store, config): self.store, self.config, self.missed, self.states, self.tries, self.trouble, self.turn, self.work, self.pulsed = store, config, {}, {}, 0, None, threading.Lock(), None, 0.0; self.gate, self.people, self.spoke, self.aside = threading.Lock(), 0, 0.0, None
 
     def watch(self, every=4):
         """Notices a model that's gone before anyone asks it something, so nobody waits for one that isn't there."""
@@ -129,12 +137,50 @@ class Models:
         other = (self.store.setting("routes") or {}).get("fallback") or self.config.get("fallback")
         return (other, self.config["models"][other]) if other and other != name and other in self.config["models"] else None
 
-    def open(self, model, method, path, body, timeout):
+    # ---- someone talking comes first: the news is written on the same model, and stops for them
+    @contextmanager
+    def first(self):
+        """While someone's request is with the model. Whatever the news had it doing is dropped, and asked for again afterwards."""
+        with self.gate: self.people += 1; aside = self.aside
+        if aside: aside["stopped"] = True; hang_up(aside.get("conn"))
+        try: yield
+        finally:
+            with self.gate: self.people -= 1; self.spoke = time.time()
+
+    def quiet(self, most=120):
+        """Waits until nobody's talking to it. A request is often several trips to the model, so it waits a moment after one too."""
+        end = time.time() + most
+        while (self.people or time.time() - self.spoke < QUIET) and time.time() < end: time.sleep(0.1)
+
+    def behind(self, model, path, body, timeout, most=20):
+        """The same as `open`, for work that can wait, read to its end: (status, what it answered)."""
+        for n in range(most + 1):
+            self.quiet()
+            mine = {"stopped": False}
+            def known(conn):
+                with self.gate:
+                    mine["conn"] = conn
+                    if n < most: self.aside = mine  # stopped this often, it's let finish
+                    mine["stopped"] = bool(self.people and n < most)  # someone started talking in between
+                    return not mine["stopped"]
+            try:
+                conn, r = self.open(model, "POST", path, body, timeout, known)
+                with closing(conn): data = r.read()
+                if not mine["stopped"]: return r.status, data
+            except (OSError, http.client.HTTPException):
+                if not mine["stopped"]: raise
+            finally:
+                with self.gate:
+                    if self.aside is mine: self.aside = None
+        raise OSError("it never got a turn")
+
+    def open(self, model, method, path, body, timeout, known=None):
         url = urllib.parse.urlsplit(model["url"])
         conn = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=timeout)
         headers = {"Content-Type": "application/json"}
         if model.get("key"): headers["Authorization"] = "Bearer " + model["key"]
         conn.request(method, path, body, headers)
+        if known and not known(conn): hang_up(conn)
         return conn, conn.getresponse()
 
     def either(self, method, path, body, timeout):
@@ -195,7 +241,7 @@ class Hub:
         if given and self.store.row("SELECT id FROM requests WHERE id=?", given): return given, False
         asked = next((m.get("content") for m in reversed(body.get("messages") or []) if m.get("role") == "user"), "")
         if isinstance(asked, list): asked = " ".join(p.get("text", "") for p in asked if isinstance(p, dict))
-        asked = ASKED.sub("", str(asked or ""))[:2000] or "(no words)"
+        asked = HEARD.sub("", ASKED.sub("", str(asked or "")))[:2000] or "(no words)"
         mark = (device["id"], hashlib.sha256(asked.encode()).hexdigest())
         with self.lock:
             self.linked = {k: v for k, v in self.linked.items() if time.time() - v[1] < 120}
@@ -207,6 +253,9 @@ class Hub:
             return rid, True
 
     def chat(self, handler, device, raw):
+        with self.models.first(): return self.talk(handler, device, raw)
+
+    def talk(self, handler, device, raw):
         body = json.loads(raw)
         if not isinstance(body, dict): raise ValueError("Expected an object")
         rid, own = self.request_for(device, body, handler.headers.get("X-GrevMind-Request"))
