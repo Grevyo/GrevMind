@@ -20,10 +20,15 @@ class PickTests(unittest.TestCase):
         today = time.strftime("%d/%m/%Y"); self.assertEqual(["Arsenal win at Chelsea"], self.titles("Arsenal", good | {"metadata": today + " | BBC"}))
         self.assertEqual([], self.titles("Arsenal", good, skip={"https://a.example/1"}))
 
+    def test_a_third_from_one_site_comes_after_the_others(self):
+        self.assertEqual(["Arsenal win again", "Arsenal sign a keeper", "Arsenal open a shop", "Arsenal move ground"], self.titles("Arsenal", *(hit(t, f"https://{s}.example/{i}", about=f"{i} hours ago | X") for i, (t, s) in enumerate([("Arsenal win again", "a"), ("Arsenal sign a keeper", "a"), ("Arsenal move ground", "a"), ("Arsenal open a shop", "b")], 1))))
+
     def test_a_few_words_have_to_be_near_each_other(self):
         self.assertTrue(news.names("electric cars", "Five new electric car models")); self.assertTrue(news.names("Pokémon cards", "Pokemon Cards sell out"))
         self.assertFalse(news.names("electric cars", "Cars are banned from the town centre while the council looks at electric street lights"))
         self.assertFalse(news.names("AI", "He said it again"))
+        self.assertTrue(news.names("King's Lynn", "Late goal at King’s Lynn Town")); self.assertTrue(news.names("Soulslike", "Ten Soulslikes to play"))
+        self.assertEqual(["cost of living", "UK", "Soulslike", "Norfolk"], [news.meant(w) for w in ("UK cost of living", "UK news", "Soulslike games", "Norfolk")])
 
 
 class DateTests(unittest.TestCase):
@@ -58,7 +63,7 @@ class FindTests(unittest.TestCase):
         self.assertEqual("esports site", n.known["HLTV"][1]); n.ways("Gaming", ["CS2", "Steam"]); self.assertEqual(1, len(asked))
         def broken(*a): raise OSError("no")
         self.assertTrue(news.short_for("Football Manager 27", "FM27")); self.assertFalse(news.short_for("HLTV", "Half-Life: Opposing Force")); self.assertFalse(news.short_for("Arkensia", "Arkenia"))
-        n.write = broken; self.assertEqual({"UK news": ["UK news"], "Pro cycling": ["Pro cycling", "cycling"]}, n.ways("x", ["UK news", "Pro cycling"]))
+        n.write = broken; self.assertEqual({"UK news": ["UK news", "UK"], "Pro cycling": ["Pro cycling", "cycling"]}, n.ways("x", ["UK news", "Pro cycling"]))
 
     def test_the_feed_is_asked_by_each_name_and_the_search_only_when_that_is_not_enough(self):
         n = news.News(mock.Mock()); asked, searched = [], []; at = lambda h: news.datetime.datetime.fromtimestamp(time.time() - h * 3600, news.datetime.timezone.utc).isoformat()
