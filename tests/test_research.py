@@ -84,7 +84,7 @@ class ResearchFlowTests(unittest.TestCase):
         self.assertNotIn('snippet',compact['sources'][0]);self.assertEqual(compact['sources'][1]['snippet'],'Only available preview')
         self.assertNotIn('search_attempts',compact['coverage']);self.assertNotIn('search_rank',compact['sources'][0])
     def test_unknown_tool_or_extra_parameters_are_rejected(self):
-        for name,args in [('exec_shell',{'query':'id'}),('web_search',{'query':'hi','url':'http://localhost'}),('read_page',{'url':'file:///etc/passwd'})]:
+        for name,args in [('exec_shell',{'query':'id'}),('web_search',{'query':'hi','url':'http://localhost'}),('read_page',{'url':'file:///etc/passwd'}),('read_page',{'url':'https://example.org','letters':9000}),('read_page',{'url':'https://example.org','letters':'9'})]:
             with self.assertRaises(ValueError):validate(name,args)
 
 class NativeStreamTests(unittest.TestCase):

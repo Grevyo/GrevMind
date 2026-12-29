@@ -7,6 +7,8 @@ start() { if [ "${MAIN:-yes}" = yes ]; then docker compose -f $APP/docker-compos
 # The voice service runs the same code. A version from before it had one gets the plain Piper back, so the Dots are never left silent.
 voice() { docker inspect grevmind-voice >/dev/null 2>&1 || return 0; if [ -s $APP/live/hub/voices.py ]; then docker restart grevmind-voice >/dev/null; sleep 2; up grevmind-voice 90; else sh $APP/voice.sh undo; fi; }
 ready() { [ "${MAIN:-yes}" != yes ] || up grevmind-main 150; up grevmind-hub 90; }
+# Both read their code when they start.
+fresh() { docker restart grevmind-hub grevmind-hub-research >/dev/null; }
 say() { echo "$(date +%T) $*"; }
 up() { # up <container> <seconds>: waits until it says it's healthy
   i=0; while [ $i -lt "$2" ]; do [ "$(docker inspect -f '{{.State.Health.Status}}' "$1" 2>/dev/null)" = healthy ] && return 0; sleep 1; i=$((i+1)); done; say "$1 isn't healthy after $2 seconds"; return 1; }
@@ -20,4 +22,4 @@ backup() { [ -f $ROOT/hub/hub.sqlite ] || return 0; mkdir -p $ROOT/hub/backups; 
 import sqlite3,time
 to='/data/backups/before-change-'+time.strftime('%Y%m%dT%H%M%S')+'.sqlite'; a=sqlite3.connect('/data/hub.sqlite'); b=sqlite3.connect(to); a.backup(b); assert b.execute('PRAGMA integrity_check').fetchone()[0]=='ok'; print('Backed up to',to)"; }
 put() { # put <folder>: makes its code live
-  rm -rf "${APP:?}/live/hub"; cp -r "$1/hub" $APP/live/hub; cp "$1/config.json" $APP/live/config.json; [ -f "$1/benchmarks.json" ] && cp "$1/benchmarks.json" $APP/live/; find $APP/live -name __pycache__ -prune -exec rm -r {} +; chmod -R u=rwX,go=rX $APP/live; }
+  rm -rf "${APP:?}/live/hub" "${APP:?}/live/research"; cp -r "$1/hub" $APP/live/hub; [ ! -d "$1/research" ] || cp -r "$1/research" $APP/live/research; cp "$1/config.json" $APP/live/config.json; [ -f "$1/benchmarks.json" ] && cp "$1/benchmarks.json" $APP/live/; find $APP/live -name __pycache__ -prune -exec rm -r {} +; chmod -R u=rwX,go=rX $APP/live; }

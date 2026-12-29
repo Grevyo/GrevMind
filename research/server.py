@@ -15,7 +15,7 @@ SEARCH_OPENER=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedi
 
 def validate(name,arguments):
     key={'web_search':'query','read_page':'url'}.get(name)
-    allowed={'query','purpose','time_range','region','news_scope'} if name=='web_search' else {'url'}
+    allowed={'query','purpose','time_range','region','news_scope'} if name=='web_search' else {'url','letters'}
     if not key or not isinstance(arguments,dict) or key not in arguments or set(arguments)-allowed:raise ValueError('Unsupported research request')
     value=arguments[key]
     if not isinstance(value,str) or not value.strip() or len(value)>(240 if key=='query' else 2048):raise ValueError('Research argument exceeds its limit')
@@ -26,7 +26,9 @@ def validate(name,arguments):
         if arguments.get('region','any') not in ('GB','any'):raise ValueError('Unsupported news region')
         if arguments.get('news_scope','topic') not in ('topic','headlines'):raise ValueError('Unsupported news scope')
         if any(token.startswith(('!',':')) for token in value.split()):raise ValueError('Search engine/category modifiers are not supported')
-    if key=='url':split_url(value)
+    if key=='url':
+        split_url(value);letters=arguments.get('letters',2500)
+        if type(letters) is not int or not 200<=letters<=8000:raise ValueError('Page length is out of range')
     return key,value
 
 def search_json(query,category,window,timeout):
@@ -44,7 +46,7 @@ def search_json(query,category,window,timeout):
 
 def research(name,arguments):
     key,value=validate(name,arguments)
-    if name=='read_page':return {'ok':True,'sources':[read_page(value)]}
+    if name=='read_page':return {'ok':True,'sources':[read_page(value,letters=arguments.get('letters',2500))]}
     purpose=arguments.get('purpose','general');window=arguments.get('time_range','day' if purpose=='news' else 'any');region=arguments.get('region','any')
     deadline=time.monotonic()+28;results=[];attempts=[];feed_pool=[];feed_excluded=0
     briefing=purpose=='news' and region=='GB' and arguments.get('news_scope')=='headlines'

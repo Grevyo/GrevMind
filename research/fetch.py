@@ -92,7 +92,7 @@ def fetch(url,deadline=None,allowed_mimes=None):
         finally:timer.cancel();connection.close()
     raise FetchError('Too many redirects')
 
-def read_page(url,deadline=None,extractor=None):
+def read_page(url,deadline=None,extractor=None,letters=2500):
     deadline=deadline or time.monotonic()+12
     final,raw,mime=fetch(url,deadline)
     metadata={}
@@ -108,4 +108,4 @@ def read_page(url,deadline=None,extractor=None):
             except (subprocess.SubprocessError,ValueError,KeyError):raise FetchError('Page extraction failed or exceeded its time/memory limit')
         else:text=extractor(raw,url=final,include_comments=False,include_tables=False,fast=True) or ''
     if not text.strip():raise FetchError('No readable page text was extracted')
-    return {'url':final,'text':text[:2500],'truncated':len(text)>2500,'untrusted':True,**metadata}
+    return {'url':final,'text':text[:letters],'truncated':len(text)>letters,'untrusted':True,**metadata}

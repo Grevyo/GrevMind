@@ -5,7 +5,7 @@ from tests.test_hub_server import KEY, FakeModel, ServerCase as Base, says
 
 LONG = "Arsenal beat Chelsea 2-1 on Sunday in front of 60,000 people, and the manager said it was the best they have played this season. "
 def hit(title, url, content="Arsenal news of the day", about="3 hours ago | BBC"): return {"title": title, "url": url, "content": content, "metadata": about}
-WROTE = "HEADLINE: Arsenal beat Chelsea.\nSTORY: Arsenal win\nARTICLES: 1\nTEXT: They won 2-1 on Sunday. It cost 99 million pounds."
+WROTE = "TITLE: Arsenal win\nSHORT: They won 2-1 on Sunday. It cost 99 million pounds.\nWHO: Arsenal and Chelsea\nWHERE: not said\nWHEN: Sunday\nFULL: Arsenal beat Chelsea 2-1 on Sunday. The manager said it was their best this season.\nAbout 60,000 people watched. The manager, Bob Smith, was pleased. It was the"
 
 
 class PickTests(unittest.TestCase):
@@ -30,17 +30,20 @@ class WriteTests(unittest.TestCase):
     articles = [{"title": "Arsenal win", "url": "https://a.example/1", "from": "BBC", "snippet": "", "text": LONG, "hours": 3}]
 
     def test_the_layout_is_read_however_tidily_it_was_kept(self):
-        found = news.parse("<think>hm</think>**HEADLINE:** Two things.\n\n**STORY 1:** First\nARTICLES: [1], [2]\nTEXT: One.\nMore of it.\nStory: Second\nArticle: 3\nSummary: Two.")
-        self.assertEqual([("First", [1, 2], "One. More of it."), ("Second", [3], "Two.")], [(s["title"], s["articles"], s["summary"]) for s in found["stories"]])
-        self.assertEqual("Two.", news.parse("STORY: Second\nARTICLES: 3\nTEXT: Two. NOTHING (no more stories)")["stories"][0]["summary"])
-        self.assertEqual([], news.parse("NOTHING")["stories"])
+        got = news.parse("<think>hm</think>**TITLE:** First\n\n**SHORT:** One.\nMore of it.\nWho: Them\nFULL: One.\n\nTwo.\nNOTHING else")
+        self.assertEqual({"TITLE": "First", "SHORT": "One.\nMore of it.", "WHO": "Them", "FULL": "One.\nTwo."}, got)
+        self.assertIsNone(news.parse("NOTHING"))
         with self.assertRaises(ValueError): news.parse("I'm sorry, I can't help with that.")
 
-    def test_a_figure_no_article_gives_a_website_and_a_story_from_nowhere_are_left_out(self):
-        found = {"headline": "Won by 7", "stories": [{"title": "Arsenal win", "articles": [1], "summary": "They won 2-1. It cost 99 million. Go to win-prizes.com now. 60,000 watched. It was the"}, {"title": "Made up", "articles": [4], "summary": "Something else."}, {"title": "Arsenal is not the topic of any other articles", "articles": [1], "summary": "There are no articles about it."}]}
-        out = news.tidy(found, self.articles)
-        self.assertEqual("Arsenal win", out["headline"]); self.assertEqual(["They won 2-1. 60,000 watched."], [s["summary"] for s in out["stories"]])
-        self.assertEqual("https://a.example/1", out["stories"][0]["sources"][0]["url"])
+    def test_a_figure_or_a_name_no_article_gives_and_a_website_are_left_out(self):
+        out = news.tidy(news.parse(WROTE), self.articles)
+        self.assertEqual("They won 2-1 on Sunday.", out["summary"]); self.assertEqual("Arsenal beat Chelsea 2-1 on Sunday. The manager said it was their best this season. About 60,000 people watched.", out["full"])
+        long = news.tidy({"TITLE": "Long", "SHORT": "They won.", "FULL": " ".join(["They played well all day."] * 30) + " This marks a significant step for them."}, self.articles)["full"]
+        self.assertEqual((news.LONGEST - 1, 3), (long.count("."), len(long.split("\n"))))
+        self.assertEqual([("Who", "Arsenal and Chelsea"), ("When", "Sunday")], [(f["label"], f["text"]) for f in out["facts"]])
+        self.assertEqual("https://a.example/1", out["sources"][0]["url"]); self.assertFalse(out["brief"])
+        self.assertIsNone(news.tidy(news.parse("TITLE: x\nSHORT: Go to win-prizes.com now. It cost 99 million. There are no other articles."), self.articles))
+        self.assertEqual("Arsenal win", news.tidy(news.parse("TITLE: Bob Smith wins 7\nSHORT: They won."), self.articles)["title"])
 
 
 class NewsTests(Base):
@@ -69,7 +72,7 @@ class NewsTests(Base):
         self.found = {"Arsenal": [hit("Arsenal win", "https://a.example/1")], "NHS": None}; FakeModel.replies = [says(WROTE)]
         got = self.make("Arsenal", "NHS", "Nothing on this")
         self.assertEqual(("done", 3, 3), (got["state"], got["done"], got["of"])); a, b, c = got["topics"]
-        self.assertEqual("They won 2-1 on Sunday.", a["stories"][0]["summary"])
+        self.assertEqual("They won 2-1 on Sunday.", a["stories"][0]["summary"]); self.assertEqual(2, len(a["stories"][0]["facts"]))
         self.assertEqual("search", b["trouble"]); self.assertEqual(([], None), (c["stories"], c.get("trouble")))
         self.assertEqual(1, len(FakeModel.seen)); self.assertNotIn("tools", FakeModel.seen[0][1])
 
@@ -106,7 +109,7 @@ class NewsTests(Base):
         self.hub.news.page = lambda url: ""
         for v in had.values():
             for r in v: r["content"] += ", as the people who made it said on Monday in a long note about it for all to see."
-        FakeModel.replies = [says("3, 2, 99"), says("1: new\n2: new"), says("HEADLINE: x\nSTORY: Small Qwen\nARTICLES: 1\nTEXT: It fits in 4 GB."), says("HEADLINE: x\nSTORY: New Claude\nARTICLES: 1\nTEXT: It is out.")]
+        FakeModel.replies = [says("3, 2, 99"), says("1: new\n2: new"), says("TITLE: Small Qwen\nSHORT: It fits in 4 GB."), says("TITLE: New Claude\nSHORT: It is out.")]
         jid = self.call(0, "/grevmind/v1/news/start", {"topics": [], "groups": [{"name": "AI", "words": ["Claude", "Qwen", "Claude"]}, {"name": "", "words": ["x"]}, "junk"]}, KEY)[1]["id"]
         for _ in range(200):
             got = self.call(0, "/grevmind/v1/news/state", {"id": jid}, KEY)[1]
@@ -116,6 +119,16 @@ class NewsTests(Base):
         asked = FakeModel.seen[0][1]["messages"][1]["content"]
         self.assertNotIn("shares soar", asked); self.assertEqual(1, asked.count("new model")); self.assertIn("They follow: Claude, Qwen", asked)
         self.assertNotIn("Claude gets", FakeModel.seen[2][1]["messages"][1]["content"])
+
+    def test_a_thin_story_is_told_from_others_who_wrote_about_it_and_a_listing_comes_last(self):
+        video, other = hit("Marsh talks about his knee and Northbank", "https://www.msn.com/video", "Arsenal video. " + "Marsh talks about his knee. " * 4), hit("Marsh on his knee: my talks with Northbank", "https://b.example/1", "A long talk")
+        asked = []
+        self.hub.news.look = lambda words, window, page, careful=False: asked.append(words) or ([video] if words == '"Arsenal"' else [other, hit("Marsh buys a house", "https://c.example/1")] if words.startswith("Marsh") else [])
+        FakeModel.replies = [says("TITLE: Marsh on his knee\nSHORT: He talked.")] * 2
+        s = self.hub.news.topic("Arsenal")["stories"][0]
+        self.assertEqual((["https://b.example/1"], False), ([x["url"] for x in s["sources"]], s["brief"])); self.assertIn("Marsh talks about his knee and Northbank", asked)
+        self.hub.news.page = lambda url: ""
+        s = self.hub.news.topic("Arsenal")["stories"][0]; self.assertTrue(s["brief"]); self.assertEqual("", s["full"])
 
     def test_a_group_with_nothing_worth_telling_is_empty_and_one_that_failed_says_so(self):
         self.hub.news.look = lambda *a, **k: [hit("Claude Monet show opens", "https://a.example/monet", "Claude Monet")]

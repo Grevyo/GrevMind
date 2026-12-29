@@ -8,4 +8,4 @@ raw=sys.stdin.buffer.read(1_000_001)
 if len(raw)>1_000_000:raise SystemExit('Input limit')
 metadata=read_metadata(raw)
 text='' if metadata.get('access_restricted') else extract(raw,url=sys.argv[1],include_comments=False,include_tables=False,fast=True) or ''
-print(json.dumps({'text':text[:2501],**metadata}))
+print(json.dumps({'text':text[:8001],**metadata}))
