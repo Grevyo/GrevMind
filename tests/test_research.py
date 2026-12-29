@@ -101,6 +101,19 @@ class MediaPageTests(unittest.TestCase):
             self.assertEqual(['https://assets.msn.com/content/view/v2/Detail/en-us/AA2kusTT'],asked)
             self.assertEqual(('One.\nTwo & three.','https://www.youtube.com/shorts/abcdefghijk','A Channel','https://img.example/a.img','2026-12-28T18:35:42Z'),(page['text'],page['page_origin'],page['page_from'],page['page_image'],page['page_published_at']))
             data.update(sourceHref='javascript:x',provider=None,thumbnail=None,body=None);page=fetch.read_page('https://www.msn.com/en-gb/news/x/ar-AA123456');self.assertNotIn('page_origin',page);self.assertEqual('',page['text'])
+    def test_the_news_feed_gives_dated_articles_at_their_own_address(self):
+        from research import fetch
+        item='<item><title>A &amp; B</title><link>http://www.bing.com/news/apiclick.aspx?ref=x&amp;url=https%3a%2f%2fa.example%2f1&amp;c=1</link><description>&lt;b&gt;Words&lt;/b&gt; here</description><pubDate>Sat, 26 Dec 2026 11:07:00 GMT</pubDate><News:Source>The Paper</News:Source><News:Image>http://www.bing.com/th?id=O.1&amp;pid=News</News:Image></item>'
+        rss='<rss xmlns:News="https://x.example/"><channel>'+item+item.replace('%3a%2f%2fa.example','').replace('https','javascript')+item.replace('Sat, 26','no')+'</channel></rss>'
+        asked=[]
+        def given(raw):return mock.patch.object(fetch,'fetch',lambda url,deadline,mimes=None:(asked.append(url),(url,raw.encode(),'text/xml'))[1])
+        with given(rss):
+            self.assertEqual([{'url':'https://a.example/1','title':'A & B','content':'Words here','at':'2026-12-26T11:07:00+00:00','by':'The Paper','thumbnail':'https://www.bing.com/th?id=O.1&pid=News&w=800&h=450&c=14'}],fetch.find_news('a&b=c',True))
+            self.assertIn('q=a%26b%3Dc&',asked[0]);self.assertIn('adlt=strict',asked[0]);fetch.find_news('HLTV');self.assertEqual('https://www.hltv.org/rss/news',asked[1])
+        for bad in ('<!DOCTYPE x [<!ENTITY a "b">]><rss/>','<rss>'):
+            with given(bad),self.assertRaises(ValueError):fetch.find_news('x')
+        for bad in ({'query':'!bang x'},{'query':'x','url':'y'},{'query':'x\ny'}):
+            with self.assertRaises(ValueError):validate('find_news',bad)
     def test_only_real_pictures_come_back(self):
         from research import fetch
         for raw,mime in ((b'\xff\xd8\xff\xe0x','image/jpeg'),(b'\x89PNG\r\n\x1a\nx','image/png'),(b'RIFF0000WEBPx','image/webp')):

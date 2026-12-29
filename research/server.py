@@ -2,7 +2,7 @@
 import collections,datetime,hmac,json,os,threading,time,urllib.parse,urllib.request
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-from .fetch import FetchError,read_page,read_picture,split_url,resolve_public
+from .fetch import FetchError,find_news,read_page,read_picture,split_url,resolve_public
 from .sources import REGISTRY,candidates,canonical,dates,geography,publisher
 from .feeds import headlines
 
@@ -14,8 +14,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 SEARCH_OPENER=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
 
 def validate(name,arguments):
-    key={'web_search':'query','read_page':'url','read_picture':'url'}.get(name)
-    allowed={'query','purpose','time_range','region','news_scope'} if name=='web_search' else {'url','letters'} if name=='read_page' else {'url'}
+    key={'web_search':'query','find_news':'query','read_page':'url','read_picture':'url'}.get(name)
+    allowed={'query','purpose','time_range','region','news_scope'} if name=='web_search' else {'query','safe'} if name=='find_news' else {'url','letters'} if name=='read_page' else {'url'}
     if not key or not isinstance(arguments,dict) or key not in arguments or set(arguments)-allowed:raise ValueError('Unsupported research request')
     value=arguments[key]
     if not isinstance(value,str) or not value.strip() or len(value)>(240 if key=='query' else 2048):raise ValueError('Research argument exceeds its limit')
@@ -47,6 +47,7 @@ def search_json(query,category,window,timeout):
 def research(name,arguments):
     key,value=validate(name,arguments)
     if name=='read_page':return {'ok':True,'sources':[read_page(value,letters=arguments.get('letters',2500))]}
+    if name=='find_news':return {'ok':True,'sources':find_news(value,arguments.get('safe') is True)}
     if name=='read_picture':return {'ok':True,'sources':[read_picture(value)]}
     purpose=arguments.get('purpose','general');window=arguments.get('time_range','day' if purpose=='news' else 'any');region=arguments.get('region','any')
     deadline=time.monotonic()+28;results=[];attempts=[];feed_pool=[];feed_excluded=0
@@ -118,7 +119,7 @@ def research(name,arguments):
     if not sources:return {'ok':False,'error':'No eligible news articles were retrieved' if purpose=='news' else 'Search returned no usable sources','sources':[],'coverage':coverage}
     return {'ok':True,'sources':sources,'coverage':coverage}
 
-SLOTS=threading.BoundedSemaphore(2);RECENT=collections.deque();PICTURED=collections.deque();RATE_LOCK=threading.Lock()
+SLOTS=threading.BoundedSemaphore(2);RECENT=collections.deque();PICTURED=collections.deque();FOUND=collections.deque();RATE_LOCK=threading.Lock()
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def reply(self,status,data):
@@ -136,8 +137,8 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<length<=4096:raise ValueError('Research input size limit')
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict) or set(data)!={'tool','arguments'}:raise ValueError('Invalid research request')
-            # A story's picture doesn't use up what the house's questions and the articles have.
-            recent,most=(PICTURED,40) if data['tool']=='read_picture' else (RECENT,20)
+            # Finding news, and a story's picture, don't use up what the house's questions and the articles have.
+            recent,most={'read_picture':(PICTURED,40),'find_news':(FOUND,90)}.get(data['tool'],(RECENT,20)) if isinstance(data.get('tool'),str) else (RECENT,20)
             with RATE_LOCK:
                 now=time.monotonic()
                 while recent and recent[0]<now-60:recent.popleft()

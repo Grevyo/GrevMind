@@ -1,5 +1,5 @@
 """Bounded public HTTP(S), with DNS resolved once and the connection pinned to it."""
-import base64,concurrent.futures,html.parser,http.client,ipaddress,json,os,re,socket,ssl,subprocess,sys,threading,time,urllib.parse
+import base64,concurrent.futures,datetime,email.utils,html.parser,http.client,ipaddress,json,os,re,socket,xml.etree.ElementTree,ssl,subprocess,sys,threading,time,urllib.parse
 
 MAX_BYTES=1_000_000
 DNS=concurrent.futures.ThreadPoolExecutor(max_workers=4,thread_name_prefix='public-dns')
@@ -125,6 +125,32 @@ def read_picture(url,deadline=None):
     kind=next((mime for mime,is_ in PICTURES.items() if is_(raw)),None)
     if not kind:raise FetchError('That is not a picture')
     return {'url':final,'mime':kind,'data':base64.b64encode(raw).decode()}
+
+def tag(node):return str(node.tag).rsplit('}',1)[-1].lower()
+FEED_KINDS=('application/rss+xml','application/xml','text/xml','application/atom+xml')
+# Things people follow that have a feed of their own.
+OWN_FEEDS={'hltv':'https://www.hltv.org/rss/news'}
+def find_news(query,safe=False,deadline=None):
+    """What's been written this last week, by Bing's own news feed: dated, and with each article's real address."""
+    deadline=deadline or time.monotonic()+12;own=OWN_FEEDS.get(query.strip().strip('"').lower())
+    url=own or 'https://www.bing.com/news/search?'+urllib.parse.urlencode({'q':query,'format':'rss','cc':'gb','setlang':'en-gb','qft':'interval="8"',**({'adlt':'strict'} if safe else {})})
+    _,raw,_=fetch(url,deadline,FEED_KINDS)
+    if b'<!DOCTYPE' in raw[:4000].upper() or b'<!ENTITY' in raw.upper() or b'\0' in raw[:200]:raise FetchError('Feed declares entities')
+    try:root=xml.etree.ElementTree.fromstring(raw)
+    except xml.etree.ElementTree.ParseError as error:raise FetchError('Feed could not be read') from error
+    out=[]
+    for item in [n for n in root.iter() if tag(n)=='item'][:40]:
+        got={tag(c):' '.join((c.text or '').split()) for c in item};link=got.get('link','')
+        parsed=urllib.parse.urlsplit(link)
+        if (parsed.hostname or '').endswith('bing.com'):link=(urllib.parse.parse_qs(parsed.query).get('url') or [''])[0]
+        words=Words();words.feed(got.get('description',''));words.close()
+        try:at=email.utils.parsedate_to_datetime(got.get('pubdate','')).astimezone(datetime.timezone.utc).isoformat()
+        except (ValueError,TypeError,OverflowError):continue
+        if not link.startswith('https://') or len(link)>1500 or not got.get('title'):continue
+        picture=got.get('image','').replace('http://','https://',1)
+        out.append({'url':link,'title':got['title'][:300],'content':' '.join(''.join(words.out).split())[:800],'at':at,
+            'by':(got.get('source') or ('HLTV' if own else ''))[:60],'thumbnail':picture+'&w=800&h=450&c=14' if picture.startswith('https://www.bing.com/th?') else ''})
+    return out
 
 def read_page(url,deadline=None,extractor=None,letters=2500):
     deadline=deadline or time.monotonic()+12
