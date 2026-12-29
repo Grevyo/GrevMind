@@ -40,6 +40,71 @@ def sound(raw):
     return rate, x / np.abs(x).max() * 0.9
 
 
+def louder(pcm, want=0.22):
+    """Brought up to the loudness of the loudest voices, as some are half as loud. Peaks are rounded off, not cut."""
+    import numpy as np
+    x = np.frombuffer(pcm, "<i2").astype("float32") / 32768; heard = x[np.abs(x) > 0.01]
+    gain = min(4.0, want / float(np.sqrt((heard ** 2).mean()))) if len(heard) else 1.0
+    if gain <= 1.05: return pcm
+    x = x * gain; over = np.abs(x) > 0.6
+    x[over] = np.sign(x[over]) * (0.6 + 0.38 * np.tanh((np.abs(x[over]) - 0.6) / 0.38))
+    return (x * 32767).astype("<i2").tobytes()
+
+
+LETTERS = dict(zip("abcdefghijklmnopqrstuvwxyz", "ˈA|bˈiː|sˈiː|dˈiː|ˈiː|ˈɛf|ʤˈiː|ˈAʧ|ˈI|ʤˈA|kˈA|ˈɛl|ˈɛm|ˈɛn|ˈQ|pˈiː|kjˈuː|ˈɑː|ˈɛs|tˈiː|jˈuː|vˈiː|dˈʌbᵊljuː|ˈɛks|wˈI|zˈɛd".split("|")))
+# What espeak writes, in the sounds Kokoro knows.
+SOUNDS = (("aɪ", "I"), ("aʊ", "W"), ("eɪ", "A"), ("ɔɪ", "Y"), ("əʊ", "Q"), ("oʊ", "Q"), ("dʒ", "ʤ"), ("tʃ", "ʧ"), ("eə", "ɛː"), ("iə", "ɪə"), ("əl", "ᵊl"), ("ɚ", "əɹ"), ("ɐ", "ə"), ("r", "ɹ"), ("x", "k"), ("ç", "k"), ("ʲ", ""), ("g", "ɡ"))
+
+
+def sounds(text, book, guess):
+    """Text as Kokoro's sounds. Its own word list first; a word that isn't on it is worked out, never left out."""
+    def word(w):
+        low = w.lower()
+        letters = re.fullmatch(r"([A-Z]{2,3}|[B-DF-HJ-NP-TV-XZ]{4,5})(s|'s)?|([A-Z]{2,4})(\d+)", w)
+        if letters:
+            said = " ".join(LETTERS[c.lower()] for c in letters[1] or letters[3])
+            return said + ("z" if letters[2] else " " + guess(letters[4]) if letters[4] else "")
+        if low in book: return book[low]
+        ending = re.fullmatch(r"([a-z]+?)('s|s)", low)
+        if ending and ending[1] in book:
+            base = book[ending[1]]; return base + ("ɪz" if base[-1] in "szʃʒʧʤ" else "s" if base[-1] in "ptkfθ" else "z")
+        return guess(w)
+    out = []
+    for bit in text.replace("\u2019", "'").replace("\u2018", "'").split():
+        # A joined word is said as its parts, unless there's a number in it.
+        for part in ([bit] if re.search(r"\d", bit) else re.split(r"(?<=\w)[-/\u2013](?=\w)", bit)):
+            before, w, after = re.fullmatch(r"([^\w£$€]*)(.*?)([^\w%]*)", part, re.S).groups()
+            mark = "".join(c for c in after if c in ".,!?;:…")[:1]
+            if w: out.append(word(w) + mark)
+            elif mark and out and out[-1][-1] not in ".,!?;:…": out[-1] += mark
+            elif re.search("[-\u2013\u2014]", part) and out and out[-1][-1] not in ".,!?;:…": out[-1] += ","
+    return " ".join(out)
+
+
+class Kokoro:
+    """Kokoro run directly, as sherpa-onnx leaves out every word that isn't on its list: names, "here's", "2027"."""
+    def __init__(self, folder, threads):
+        import numpy as np, onnxruntime as ort
+        from piper_tts.phonemize_espeak import EspeakPhonemizer
+        o = ort.SessionOptions(); o.intra_op_num_threads = threads
+        self.run = ort.InferenceSession(str(folder / "model.onnx"), o, providers=["CPUExecutionProvider"])
+        self.styles = np.fromfile(folder / "voices.bin", "float32").reshape(-1, 510, 1, 256)
+        self.ids = {line[0]: int(line[2:]) for line in (folder / "tokens.txt").read_text(encoding="utf-8").split("\n") if len(line) > 2}
+        self.book = {w: said.replace(" ", "") for w, _, said in (line.partition(" ") for line in (folder / "lexicon-gb-en.txt").read_text(encoding="utf-8").split("\n")) if said}
+        self.espeak = EspeakPhonemizer()
+
+    def guess(self, w):
+        said = "".join(c for part in self.espeak.phonemize("en-gb-x-rp", w) for c in part)
+        for a, b in SOUNDS: said = said.replace(a, b)
+        return said.strip(" .") or " ".join(LETTERS.get(c, "") for c in w.lower())
+
+    def generate(self, text, sid):
+        import numpy as np
+        ids = [self.ids[c] for c in sounds(text, self.book, self.guess) if c in self.ids][:508]
+        if not ids: raise ValueError("Nothing to say.")
+        return 24000, self.run.run(["audio"], {"tokens": np.array([[0, *ids, 0]], "int64"), "style": self.styles[sid][len(ids)], "speed": np.array([1.0], "float32")})[0]
+
+
 class Engines:
     """What really makes the sound. Each voice is loaded once and the last one is kept; Alba always is."""
     def __init__(self, models, threads=3): self.models, self.threads, self.alba, self.one, self.big = Path(models), threads, None, (None, None), {}
@@ -60,6 +125,10 @@ class Engines:
             self.big[kind] = so.OfflineTts(so.OfflineTtsConfig(model=so.OfflineTtsModelConfig(num_threads=self.threads, provider="cpu", **m)))
         return self.big[kind]
 
+    def kokoro(self):
+        if "direct" not in self.big: self.big.clear(); self.big["direct"] = Kokoro(next((self.models / "kokoro").glob("*/")), self.threads)
+        return self.big["direct"]
+
     def say(self, how, text):
         """One sentence, as (rate, 16-bit mono sound)."""
         import numpy as np
@@ -70,7 +139,10 @@ class Engines:
                 if self.one[0] != what: self.one = (what, self.piper(what))
                 v = self.one[1]
             got = list(v.synthesize(text)); return got[0].sample_rate, b"".join(c.audio_int16_bytes for c in got)
-        if kind == "kokoro": a = self.sherpa(kind).generate(text, sid=what, speed=1.0)
+        if kind == "kokoro":
+            try: rate, x = self.kokoro().generate(text, what); return rate, (np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()
+            except Exception as e: print("Kokoro, the plain way:", repr(e), file=sys.stderr, flush=True)
+            a = self.sherpa(kind).generate(text, sid=what, speed=1.0)
         else:
             import sherpa_onnx as so
             g = so.GenerationConfig(); g.reference_sample_rate, x = sound(Path(what).read_bytes()); g.reference_audio = x; g.num_steps = 5
@@ -167,7 +239,7 @@ class Voices:
     def wav(self, vid, text):
         got = list(self.speak(text[:300] or TEST, vid, strict=True))
         if not got: raise ValueError("Type something to say.")
-        b = io.BytesIO(); w = wave.open(b, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(got[0][0]); w.writeframes(b"".join(p for _, p in got)); w.close(); return b.getvalue()
+        b = io.BytesIO(); w = wave.open(b, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(got[0][0]); w.writeframes(louder(b"".join(p for _, p in got))); w.close(); return b.getvalue()
 
     # ---- choosing and adding
     def use(self, vid):

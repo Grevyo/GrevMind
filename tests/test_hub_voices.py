@@ -3,12 +3,29 @@ from hashlib import md5
 from pathlib import Path
 import hub.voices as hv
 from hub.server import start
-from hub.voices import USUAL, Voices, sentences
+from hub.voices import USUAL, Voices, louder, sentences, sounds
 
 
 def tone(seconds=8, rate=24000, loud=8000):
     b = io.BytesIO(); w = wave.open(b, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
     w.writeframes(b"".join((loud if i // 60 % 2 else -loud).to_bytes(2, "little", signed=True) for i in range(int(seconds * rate)))); w.close(); return b.getvalue()
+
+
+class SoundsTests(unittest.TestCase):
+    def test_no_word_is_left_out(self):
+        book = {"the": "ðə", "master": "mˈɑːstə", "here": "hˈɪə", "box": "bˈɒks", "out": "ˈWt", "today": "tədˈA"}; asked = []
+        def guess(w): asked.append(w); return "?"
+        self.assertEqual("hˈɪəz ðə mˈɑːstəz, ˈWt.", sounds("Here\u2019s the Masters, out.", book, guess)); self.assertEqual([], asked)
+        self.assertEqual("bˈɒksɪz", sounds("boxs", book, guess)); self.assertEqual("jˈuː kˈA", sounds("UK", book, guess))
+        self.assertEqual("sˈiː ˈɛs ?", sounds("CS2", book, guess)); self.assertEqual("? ? ?", sounds("ZywOo 2027 £749", book, guess)); self.assertEqual(["2", "ZywOo", "2027", "£749"], asked)
+        self.assertEqual("ˈWt, ðə", sounds("out \u2014 the", book, guess)); self.assertEqual("ˈWt tədˈA!", sounds("(out-today!)", book, guess)); self.assertEqual("", sounds("... \u2014", book, guess))
+
+    def test_a_quiet_voice_is_brought_up_and_never_past_full(self):
+        import numpy as np
+        quiet = (np.sin(np.arange(24000) / 20) * 0.1 * 32767).astype("<i2"); quiet[500] = 30000
+        got = np.frombuffer(louder(quiet.tobytes()), "<i2") / 32768
+        self.assertGreater(float(np.sqrt((got ** 2).mean())), 0.18); self.assertLess(float(np.abs(got).max()), 0.99)
+        loud = (np.sin(np.arange(24000) / 20) * 0.5 * 32767).astype("<i2").tobytes(); self.assertEqual(loud, louder(loud)); self.assertEqual(b"", louder(b""))
 
 
 class Pretend:
