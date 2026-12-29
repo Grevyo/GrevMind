@@ -483,6 +483,7 @@ class DeviceDoor(Base):
         if what == "research": return self.send(200, hub.research(device, b))
         if what == "news/start": return self.send(200, {"id": hub.news.start(b.get("topics"), bool(b.get("careful")), b.get("skip") if isinstance(b.get("skip"), list) else (), b.get("groups"))})
         if what == "news/roundup": return self.send(200, {"id": hub.news.roundup(b.get("topics"), b.get("period"))})
+        if what == "news/picture": return self.send(200, hub.news.picture(b.get("id"), b.get("picture")))
         if what == "news/state": return self.send(200, hub.news.state(b.get("id")))
         if what == "link/next": return self.send(200, {"job": hub.pipeline.tablet.next(float(b.get("wait", 25)), b.get("about"))})
         if what == "link/done": return self.send(200, {"wanted": hub.pipeline.tablet.done(str(b["id"]), b["result"])})

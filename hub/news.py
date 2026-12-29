@@ -1,6 +1,6 @@
 """The daily news: finds what's been written about someone's keywords, and has the model sum it up. Nothing here acts on anything:
 what the articles say is only ever information. Every story keeps the articles it came from, and figures that aren't in them are taken out."""
-import concurrent.futures, difflib, http.client, json, re, secrets, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
+import base64, concurrent.futures, datetime, difflib, hashlib, http.client, json, re, secrets, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
 from contextlib import closing
 
 MOST, READ, LETTERS = 100, 5, 1500  # topics in one go, articles found for each word, and letters of an earlier story
@@ -27,6 +27,8 @@ ASIDE = re.compile(r"(?i)\bno (other |more |further )?(articles|stories|news|det
 PADDING = re.compile(r"(?i)\b(represents?|marks?|signals?|highlights?|underscores?|serves? as|demonstrates?) (a|an|the|how|that)\b.{0,40}\b(significant|important|step|milestone|need|importance|commitment|challenge|reminder|shift|trend|potential|notice)|\b(lack|absence) of (information|detail)|\bin the (text|article|report)s?\b|\bthe (article|text)s? (says?|states?|notes?|does)\b")
 # What a page says when it hasn't loaded: there's no story in it.
 BROKEN = re.compile(r"(?i)\b(could ?n[o']t|failed to|unable to) load\b|\breload the page\b|\benable (javascript|cookies)\b|\bjavascript is (disabled|required)\b|\baccess denied\b|\bverify (that )?you are (a )?human\b")
+# A site's own badge, not a picture of the story.
+PLAIN = re.compile(r"(?i)logo|placeholder|default[-_.]|favicon|\.svg|fallback|social[-_]?share")
 WEBSITE = re.compile(r"(?i)https?:|www\.|\b[\w-]+\.(com|org|net|co\.uk|io|shop|example|info|biz)\b")
 TELL = """You write one story for someone's own daily news. You are given everything found about one event.
 Write in British English, in your own words: plain full sentences, no lists, links or symbols. They want to understand it without opening the article.
@@ -141,7 +143,7 @@ def pick(topic, results, skip=(), most=READ * 2):
         if not url.startswith("https://") or url in skip or not title or topic and not names(topic, f"{title} . {r.get('content') or ''}") or not english(f"{title} {r.get('content') or ''}") or ADVERT.search(title): continue
         if any(url == o["url"] or difflib.SequenceMatcher(None, plain(title), plain(o["title"])).ratio() > 0.8 for o in out): continue
         by = str(r.get("metadata") or "").split("|")[-1].strip()
-        out.append({"title": title[:200], "url": url, "from": (by.removesuffix(" on MSN") if by and not AGE.fullmatch(by) else host)[:60], "host": host, "snippet": str(r.get("content") or "")[:600], "hours": hours(r.get("metadata")), "in_title": not topic or names(topic, title)})
+        out.append({"title": title[:200], "url": url, "from": (by.removesuffix(" on MSN") if by and not AGE.fullmatch(by) else host)[:60], "host": host, "snippet": str(r.get("content") or "")[:600], "hours": hours(r.get("metadata")), "in_title": not topic or names(topic, title), "thumb": str(r.get("thumbnail") or "")})
     # Without a date it could be years old, so it isn't news.
     out = [o for o in out if o["hours"] is not None and o["hours"] <= WEEK]
     fresh = [o for o in out if o["hours"] <= 36]
@@ -184,7 +186,20 @@ def tidy(got, articles):
         fact = " ".join(str(got.get(label) or "").split()).rstrip(".")
         if fact and len(fact) <= 260 and true_to("x " + fact, given, numbers) and not re.search(r"(?i)\b(not (said|given|stated|specified|mentioned|known|provided|clear)|unknown|unclear|unspecified|n/a|none)\b", fact) and not WEBSITE.search(fact) and not ORDERS.search(fact): facts.append({"label": label.capitalize(), "text": fact})
     return {"title": title, "summary": short, "full": full if len(full) > len(short) * 1.2 else "", "facts": facts, "brief": brief,
-        "sources": [{"title": a["title"], "url": a["url"], "from": a["from"]} for a in articles]}
+        "sources": [{"title": a["title"], "url": a["url"], "from": a["from"], "at": dated(a), "link": a.get("link") or ""} for a in articles]}
+
+
+def dated(a):
+    """When an article came out: what its own page says, or else the search, which only knows the day once it's a day or two old."""
+    now = datetime.datetime.now(datetime.timezone.utc); said = str(a.get("published") or "")
+    try:
+        at = datetime.datetime.fromisoformat(said.strip().replace("Z", "+00:00"))
+        if at.tzinfo is None or len(said.strip()) <= 10: at, whole = at.replace(tzinfo=datetime.timezone.utc), False
+        else: whole = True
+        if now - datetime.timedelta(days=400) < at < now + datetime.timedelta(hours=1): return at.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ") if whole else at.strftime("%Y-%m-%d")
+    except ValueError: pass
+    if a.get("hours") is None: return ""
+    return (now - datetime.timedelta(hours=a["hours"])).strftime("%Y-%m-%dT%H:00Z" if a["hours"] < 24 else "%Y-%m-%d")
 
 
 def question(topic, articles):
@@ -207,7 +222,7 @@ class News:
             now = time.time(); self.jobs = {k: v for k, v in self.jobs.items() if not v["ended"] or now - v["ended"] < KEEP}
             if sum(not j["ended"] for j in self.jobs.values()) >= 12: raise ValueError("There's a lot waiting already.")
             jid = "n-" + secrets.token_hex(8)
-            self.jobs[jid] = {"state": "waiting", "done": 0, "of": len(topics), "topics": [], "model": None, "ended": None}
+            self.jobs[jid] = {"state": "waiting", "done": 0, "of": len(topics), "topics": [], "model": None, "ended": None, "pictures": {}}
         return jid
 
     def start(self, topics, careful=False, skip=(), groups=None):
@@ -265,7 +280,12 @@ class News:
         return jid
 
     def state(self, jid):
-        with self.lock: j = self.jobs.get(str(jid)); return dict(j) if j else {"state": "gone"}
+        with self.lock: j = self.jobs.get(str(jid)); return {k: v for k, v in j.items() if k != "pictures"} if j else {"state": "gone"}
+
+    def picture(self, jid, pid):
+        """A story's picture, asked for by itself so the rest stays quick to fetch."""
+        with self.lock: j = self.jobs.get(str(jid)); got = j and j["pictures"].get(str(pid))
+        return {"mime": got[0], "data": got[1]} if got else {}
 
     def run(self, jid, topics, make):
         job = self.jobs[jid]
@@ -326,7 +346,23 @@ class News:
         word = part[0]["word"]
         label, got = self.write(question(name if word == name else f"{name}, {word}", part), parse)
         if job is not None: job["model"] = label
-        return tidy(got, part)
+        story = tidy(got, part)
+        if story and job is not None: story["picture"] = self.illustrate(part, job)
+        return story
+
+    def illustrate(self, part, job):
+        """The picture an article shows of itself, or a video's still, and which article it's from. A story without one is fine."""
+        for a in part:
+            wide = re.sub(r"([?&])w=\d+&h=\d+", r"\1w=800&h=450", a.get("thumb") or "").replace(".com//th", ".com/th")
+            for url in (a.get("picture") or "", wide):
+                if not url.startswith("https://") or PLAIN.search(url): continue
+                got = self.fetched("read_picture", {"url": url}, 15)
+                if not got.get("data") or got.get("mime") not in ("image/jpeg", "image/png", "image/webp"): continue
+                raw = base64.b64decode(got["data"]); pid = hashlib.sha256(raw).hexdigest()[:24]
+                # Tiny ones are icons, and one that comes twice is the site's own badge.
+                if len(raw) < 5000 or pid in job["pictures"]: continue
+                job["pictures"][pid] = (got["mime"], got["data"]); return {"id": pid, "from": a["from"]}
+        return None
 
     def cover(self, event, careful, skip):
         """What's been written about one event. When that's not enough to tell it properly, it looks for others who wrote about it."""
@@ -367,8 +403,9 @@ class News:
         read, short = [], []
         for a in found:
             if len(read) == most: break
-            text = "" if a["host"] == "msn.com" else self.page(a["url"])
-            if text is None: continue
+            page = self.page(a["url"])
+            if page is None: continue
+            text = page.pop("text"); a = a | page
             # A page that turns out to be about something else, or in another language, is left out.
             if text and (a["word"] and not names(a["word"], a["title"] + " . " + text) or not english(text[:600])) or BROKEN.search(text[:LETTERS] + " " + a["snippet"]) or ORDERS.search(text + " " + a["snippet"]) or SELLING.search(text[:LETTERS] + " " + a["snippet"]): continue
             if text: read.append(a | {"text": text[:FULL]})
@@ -376,20 +413,27 @@ class News:
         return (read + short)[:most]
 
     def page(self, url):
-        """A page's own words, through the research broker, which only opens public addresses. Nothing when it can't be read."""
-        where = self.hub.config.get("research")
-        if not where: return ""
-        time.sleep(max(0, self.last + SLOW - time.time())); self.last = time.time()  # leaves room for the house's own questions
-        req = urllib.request.Request(where["url"] + "/tool", json.dumps({"tool": "read_page", "arguments": {"url": url, "letters": FULL}}).encode(), {"Content-Type": "application/json", "Authorization": "Bearer " + where["key"]})
-        try:
-            with urllib.request.urlopen(req, timeout=30) as r: found = json.loads(r.read(400_000))
-        except (OSError, ValueError): return ""
-        got = next(iter(found.get("sources") or [{}]), {}); text = " ".join(str(got.get("text") or "").split())
+        """A page's own words, when it came out, and its picture. No words when it can't be read, and None when it's old."""
+        got = self.fetched("read_page", {"url": url, "letters": FULL}); text = " ".join(str(got.get("text") or "").split())
         # Search engines sometimes call an old page new: what the page itself says counts.
         if d := re.match(r"(20\d\d)-(\d\d)-(\d\d)", str(got.get("page_published_at") or "")):
             age = hours(f"{d[3]}/{d[2]}/{d[1]}")
             if age is not None and age > WEEK + 48: return None
-        return text if len(text) > 200 else ""
+        out = {"text": text if len(text) > 200 else "", "published": str(got.get("page_published_at") or ""), "picture": str(got.get("page_image") or "")}
+        # MSN shows other people's articles and videos: who made it, and where it really is.
+        if str(got.get("page_origin") or "").startswith("https://"): out["link"] = got["page_origin"]
+        if got.get("page_from"): out["from"] = str(got["page_from"])[:60]
+        return out
+
+    def fetched(self, tool, arguments, wait=30):
+        """Something from the web, through the research broker, which only opens public addresses. Nothing when it can't be had."""
+        where = self.hub.config.get("research")
+        if not where: return {}
+        if tool == "read_page": time.sleep(max(0, self.last + SLOW - time.time())); self.last = time.time()  # leaves room for the house's own questions
+        req = urllib.request.Request(where["url"] + "/tool", json.dumps({"tool": tool, "arguments": arguments}).encode(), {"Content-Type": "application/json", "Authorization": "Bearer " + where["key"]})
+        try:
+            with urllib.request.urlopen(req, timeout=wait) as r: return next(iter(json.loads(r.read(1_500_000)).get("sources") or [{}]), {})
+        except (OSError, ValueError, AttributeError): return {}
 
     # ---- writing it up
     def ask(self, asked, model):

@@ -2,7 +2,7 @@
 import collections,datetime,hmac,json,os,threading,time,urllib.parse,urllib.request
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-from .fetch import FetchError,read_page,split_url,resolve_public
+from .fetch import FetchError,read_page,read_picture,split_url,resolve_public
 from .sources import REGISTRY,candidates,canonical,dates,geography,publisher
 from .feeds import headlines
 
@@ -14,8 +14,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 SEARCH_OPENER=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
 
 def validate(name,arguments):
-    key={'web_search':'query','read_page':'url'}.get(name)
-    allowed={'query','purpose','time_range','region','news_scope'} if name=='web_search' else {'url','letters'}
+    key={'web_search':'query','read_page':'url','read_picture':'url'}.get(name)
+    allowed={'query','purpose','time_range','region','news_scope'} if name=='web_search' else {'url','letters'} if name=='read_page' else {'url'}
     if not key or not isinstance(arguments,dict) or key not in arguments or set(arguments)-allowed:raise ValueError('Unsupported research request')
     value=arguments[key]
     if not isinstance(value,str) or not value.strip() or len(value)>(240 if key=='query' else 2048):raise ValueError('Research argument exceeds its limit')
@@ -47,6 +47,7 @@ def search_json(query,category,window,timeout):
 def research(name,arguments):
     key,value=validate(name,arguments)
     if name=='read_page':return {'ok':True,'sources':[read_page(value,letters=arguments.get('letters',2500))]}
+    if name=='read_picture':return {'ok':True,'sources':[read_picture(value)]}
     purpose=arguments.get('purpose','general');window=arguments.get('time_range','day' if purpose=='news' else 'any');region=arguments.get('region','any')
     deadline=time.monotonic()+28;results=[];attempts=[];feed_pool=[];feed_excluded=0
     briefing=purpose=='news' and region=='GB' and arguments.get('news_scope')=='headlines'
@@ -117,7 +118,7 @@ def research(name,arguments):
     if not sources:return {'ok':False,'error':'No eligible news articles were retrieved' if purpose=='news' else 'Search returned no usable sources','sources':[],'coverage':coverage}
     return {'ok':True,'sources':sources,'coverage':coverage}
 
-SLOTS=threading.BoundedSemaphore(2);RECENT=collections.deque();RATE_LOCK=threading.Lock()
+SLOTS=threading.BoundedSemaphore(2);RECENT=collections.deque();PICTURED=collections.deque();RATE_LOCK=threading.Lock()
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def reply(self,status,data):
@@ -129,17 +130,19 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(5)
         if self.path!='/tool':return self.reply(404,{'error':'Not found'})
         if not hmac.compare_digest(self.headers.get('Authorization','').encode(),('Bearer '+os.environ['RESEARCH_API_KEY']).encode()):return self.reply(401,{'error':'Unauthorized'})
-        with RATE_LOCK:
-            now=time.monotonic()
-            while RECENT and RECENT[0]<now-60:RECENT.popleft()
-            if len(RECENT)>=20:return self.reply(429,{'error':'Research rate limit'})
-            RECENT.append(now)
         if not SLOTS.acquire(blocking=False):return self.reply(429,{'error':'Research is busy'})
         try:
             length=int(self.headers.get('Content-Length','0'))
             if not 0<length<=4096:raise ValueError('Research input size limit')
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict) or set(data)!={'tool','arguments'}:raise ValueError('Invalid research request')
+            # A story's picture doesn't use up what the house's questions and the articles have.
+            recent,most=(PICTURED,40) if data['tool']=='read_picture' else (RECENT,20)
+            with RATE_LOCK:
+                now=time.monotonic()
+                while recent and recent[0]<now-60:recent.popleft()
+                if len(recent)>=most:return self.reply(429,{'error':'Research rate limit'})
+                recent.append(now)
             result=research(data['tool'],data['arguments']);self.reply(200,result)
         except (ValueError,OSError,KeyError,TypeError) as error:
             self.reply(200,{'ok':False,'error':str(error)[:160] if isinstance(error,FetchError) else 'Research service failed or rejected the request','sources':[]})

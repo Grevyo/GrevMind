@@ -1,5 +1,5 @@
 """Bounded public HTTP(S), with DNS resolved once and the connection pinned to it."""
-import concurrent.futures,http.client,ipaddress,json,os,socket,ssl,subprocess,sys,threading,time,urllib.parse
+import base64,concurrent.futures,html.parser,http.client,ipaddress,json,os,re,socket,ssl,subprocess,sys,threading,time,urllib.parse
 
 MAX_BYTES=1_000_000
 DNS=concurrent.futures.ThreadPoolExecutor(max_workers=4,thread_name_prefix='public-dns')
@@ -66,7 +66,7 @@ def fetch(url,deadline=None,allowed_mimes=None):
         timer=threading.Timer(max(.01,deadline-time.monotonic()),getattr(connection,'abort',connection.close));timer.daemon=True;timer.start()
         try:
             target=urllib.parse.urlunsplit(('','',parsed.path or '/',parsed.query,''))
-            connection.request('GET',target,headers={'Host':'['+host+']' if ':' in host else host,'User-Agent':'GrevMindResearch/1.0','Accept':'text/html,text/plain','Accept-Encoding':'identity','Connection':'close'})
+            connection.request('GET',target,headers={'Host':'['+host+']' if ':' in host else host,'User-Agent':'GrevMindResearch/1.0','Accept':','.join(allowed_mimes or ('text/html','text/plain')),'Accept-Encoding':'identity','Connection':'close'})
             response=connection.getresponse()
             if response.status in (301,302,303,307,308):
                 location=response.getheader('Location')
@@ -92,8 +92,43 @@ def fetch(url,deadline=None,allowed_mimes=None):
         finally:timer.cancel();connection.close()
     raise FetchError('Too many redirects')
 
+class Words(html.parser.HTMLParser):
+    """The words in a piece of HTML, a paragraph to a line."""
+    def __init__(self):super().__init__();self.out=[];self.off=0
+    def handle_starttag(self,tag,_):
+        if tag in ('script','style'):self.off+=1
+        elif tag in ('p','br','li','h2','h3','div'):self.out.append('\n')
+    def handle_endtag(self,tag):
+        if tag in ('script','style') and self.off:self.off-=1
+    def handle_data(self,value):
+        if not self.off:self.out.append(value)
+
+MSN=re.compile(r'https://www\.msn\.com/([a-z]{2}-[a-z]{2})/(?:[^?#]*/)?(?:ar|vi)-(AA[A-Za-z0-9]{4,12}|BB[A-Za-z0-9]{4,12})(?:[?#].*)?')
+def read_msn(url,locale,item,deadline,letters):
+    """MSN's pages are empty until their scripts run. This is the public data those scripts load, which also says where it came from."""
+    _,raw,_=fetch(f'https://assets.msn.com/content/view/v2/Detail/{locale}/{item}',deadline,('application/json',))
+    try:
+        data=json.loads(raw);words=Words();words.feed(str(data.get('body') or ''));words.close()
+        pictures=[data.get('thumbnail') or {},*(data.get('imageResources') or [])]
+        picture=next((u for u in (str((p.get('image') or p).get('url') or '') for p in pictures if isinstance(p,dict)) if u.startswith('https://')),'')
+        origin=str(data.get('sourceHref') or '')
+        found={'page_published_at':str(data.get('publishedDateTime') or '')[:100],'page_title':str(data.get('title') or '')[:200],'page_image':picture[:1500],
+            'page_origin':origin if origin.startswith('https://') and len(origin)<=1500 else '','page_from':str((data.get('provider') or {}).get('name') or '')[:60]}
+    except (ValueError,AttributeError,TypeError,RecursionError) as error:raise FetchError('Page extraction failed') from error
+    text='\n'.join(' '.join(line.split()) for line in ''.join(words.out).split('\n') if line.strip())
+    return {'url':url,'text':text[:letters],'truncated':len(text)>letters,'untrusted':True,**{k:v for k,v in found.items() if v}}
+
+PICTURES={'image/jpeg':lambda b:b[:3]==b'\xff\xd8\xff','image/png':lambda b:b[:8]==b'\x89PNG\r\n\x1a\n','image/webp':lambda b:b[:4]==b'RIFF' and b[8:12]==b'WEBP'}
+def read_picture(url,deadline=None):
+    """A page's own picture, as it is. Only the kinds that can't hold a script, by what's really in it."""
+    final,raw,_=fetch(url,deadline or time.monotonic()+8,tuple(PICTURES))
+    kind=next((mime for mime,is_ in PICTURES.items() if is_(raw)),None)
+    if not kind:raise FetchError('That is not a picture')
+    return {'url':final,'mime':kind,'data':base64.b64encode(raw).decode()}
+
 def read_page(url,deadline=None,extractor=None,letters=2500):
     deadline=deadline or time.monotonic()+12
+    if found:=MSN.fullmatch(url):return read_msn(url,found[1],found[2],deadline,letters)
     final,raw,mime=fetch(url,deadline)
     metadata={}
     if mime=='text/plain':text=raw.decode('utf8',errors='replace')
@@ -108,4 +143,4 @@ def read_page(url,deadline=None,extractor=None,letters=2500):
             except (subprocess.SubprocessError,ValueError,KeyError):raise FetchError('Page extraction failed or exceeded its time/memory limit')
         else:text=extractor(raw,url=final,include_comments=False,include_tables=False,fast=True) or ''
     if not text.strip():raise FetchError('No readable page text was extracted')
-    return {'url':final,'text':text[:letters],'truncated':len(text)>letters,'untrusted':True,**metadata}
+    return {'url':final,'text':text[:letters],'truncated':len(text)>letters,'untrusted':True,**metadata,**({'page_image':urllib.parse.urljoin(final,metadata['page_image'])} if metadata.get('page_image') else {})}

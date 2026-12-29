@@ -1,3 +1,4 @@
+from unittest import mock
 import io,json,pathlib,socket,tempfile,threading,time,unittest
 from unittest.mock import patch
 from grevmind.model import LocalModel
@@ -86,6 +87,29 @@ class ResearchFlowTests(unittest.TestCase):
     def test_unknown_tool_or_extra_parameters_are_rejected(self):
         for name,args in [('exec_shell',{'query':'id'}),('web_search',{'query':'hi','url':'http://localhost'}),('read_page',{'url':'file:///etc/passwd'}),('read_page',{'url':'https://example.org','letters':9000}),('read_page',{'url':'https://example.org','letters':'9'})]:
             with self.assertRaises(ValueError):validate(name,args)
+
+class MediaPageTests(unittest.TestCase):
+    def test_a_page_says_which_picture_is_its_own(self):
+        from research.metadata import read_metadata
+        self.assertEqual('/a.jpg?x=1&y=2',read_metadata(b'<meta property="og:image" content="/a.jpg?x=1&amp;y=2"><meta name="twitter:image" content="/b.jpg">')['page_image'])
+    def test_msn_is_read_from_its_own_data(self):
+        from research import fetch
+        data={'title':'T','body':'<p>One.</p><script>bad()</script><p>Two &amp; three.</p>','sourceHref':'https://www.youtube.com/shorts/abcdefghijk','provider':{'name':'A Channel'},'publishedDateTime':'2026-12-28T18:35:42Z','thumbnail':{'image':{'url':'https://img.example/a.img'}},'imageResources':[]}
+        asked=[]
+        with mock.patch.object(fetch,'fetch',lambda url,deadline,mimes=None:(asked.append(url),(url,json.dumps(data).encode(),'application/json'))[1]):
+            page=fetch.read_page('https://www.msn.com/en-us/video/other/a-title/vi-AA2kusTT?x=1')
+            self.assertEqual(['https://assets.msn.com/content/view/v2/Detail/en-us/AA2kusTT'],asked)
+            self.assertEqual(('One.\nTwo & three.','https://www.youtube.com/shorts/abcdefghijk','A Channel','https://img.example/a.img','2026-12-28T18:35:42Z'),(page['text'],page['page_origin'],page['page_from'],page['page_image'],page['page_published_at']))
+            data.update(sourceHref='javascript:x',provider=None,thumbnail=None,body=None);page=fetch.read_page('https://www.msn.com/en-gb/news/x/ar-AA123456');self.assertNotIn('page_origin',page);self.assertEqual('',page['text'])
+    def test_only_real_pictures_come_back(self):
+        from research import fetch
+        for raw,mime in ((b'\xff\xd8\xff\xe0x','image/jpeg'),(b'\x89PNG\r\n\x1a\nx','image/png'),(b'RIFF0000WEBPx','image/webp')):
+            with mock.patch.object(fetch,'fetch',return_value=('u',raw,'image/png')):self.assertEqual(mime,fetch.read_picture('https://a.example/x')['mime'])
+        for raw in (b'<svg onload=x>',b'',b'GIF89a'):
+            with mock.patch.object(fetch,'fetch',return_value=('u',raw,'image/png')),self.assertRaises(ValueError):fetch.read_picture('https://a.example/x')
+        for url in ('file:///etc/passwd','http://127.0.0.1/x.png','http://192.168.1.2/x.png'):
+            with self.assertRaises(ValueError):fetch.read_picture(url)
+        with self.assertRaises(ValueError):validate('read_picture',{'url':'https://a.example/x','letters':500})
 
 class NativeStreamTests(unittest.TestCase):
     def client(self,events,done=True):

@@ -11,6 +11,7 @@ class Metadata(HTMLParser):
         if tag=='meta':
             key=(attributes.get('property') or attributes.get('name') or '').lower();value=attributes.get('content','')
             if key in ('article:published_time','datepublished','parsely-pub-date','dc.date.issued'):self.result.setdefault('page_published_at',value[:100])
+            if key in ('og:image','og:image:secure_url','twitter:image','twitter:image:src') and value.strip():self.result.setdefault('page_image',value.strip()[:1500])
             if key in ('article:modified_time','og:updated_time','datemodified'):self.result.setdefault('page_updated_at',value[:100])
     def handle_data(self,value):
         if self.in_title:self.result['page_title']=(self.result.get('page_title','')+value)[:200]
