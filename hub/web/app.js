@@ -1,6 +1,6 @@
 "use strict";
 const main = document.querySelector("main"), nav = document.querySelector("nav"), liveBox = document.querySelector(".live");
-const PAGES = [["overview", "Overview"], ["live", "Live"], ["requests", "Requests"], ["models", "Models"], ["voice", "Voice"], ["chat", "Chat"], ["projects", "Projects"], ["memory", "Memory"], ["devices", "Devices"], ["try", "Try it"], ["settings", "Settings"]];
+const PAGES = [["overview", "Overview"], ["live", "Live"], ["requests", "Requests"], ["models", "Models"], ["cs", "CS reviews"], ["voice", "Voice"], ["chat", "Chat"], ["projects", "Projects"], ["memory", "Memory"], ["devices", "Devices"], ["try", "Try it"], ["settings", "Settings"]];
 const h = (tag, props = {}, ...kids) => {
   const [name, ...cls] = tag.split("."), e = document.createElement(name || "div");
   if (cls.length) e.className = cls.join(" ");
@@ -120,6 +120,20 @@ const views = {
       card("If the model in use can't be reached", h("form", { onsubmit: act(async () => { await set({}); say("Saved."); }) }, field("This one answers instead", back), h("button.main", {}, "Save")), h("p.dim", {}, "The tablet, the Dots and the Chat page all use the model that's in use. It's the only one kept in graphics memory. The backup loads itself if this one fails, then unloads two minutes after it was last needed.")),
       card("Benchmark", b ? [h("p.dim", {}, b.note), h("div.scroll", {}, h("table", {}, h("thead", {}, h("tr", {}, ["Rank", "Model", "Right with GrevMind", "Right on its own", "Right tool", "Unasked changes", "Said done when it wasn't", "Usual time", "Slowest 1 in 20", "Speed", "GPU memory", "Verdict"].map((t, i) => h(i > 1 && i < 11 ? "th.n" : "th", {}, t)))),
         h("tbody", {}, b.models.map((x, i) => h("tr", {}, h("td", {}, i + 1), h("td", {}, x.model, h("div.dim", {}, x.detail || "")), [pct(x.hybrid), pct(x.direct), pct(x.tool), x.extra ?? "–", x.false_claims ?? "–", x.median == null ? "–" : x.median.toFixed(1) + " s", x.p95 == null ? "–" : x.p95.toFixed(1) + " s", x.tps == null ? "–" : Math.round(x.tps) + "/s", x.vram == null ? "–" : (x.vram / 1024).toFixed(1) + " GB"].map(t => h("td.n", {}, t)), h("td", {}, x.verdict || ""))))))] : h("p.empty", {}, "No benchmark results have been saved yet.")));
+    const more = h("div"); main.append(more); api("cs").then(S => mine === page && more.replaceChildren(card("CS review models", h("p.dim", {}, "These belong to GCSTV and review your matches. They run on the processor, so they never take the place of the model above. ", h("a", { href: "#cs" }, "See their reviews, ask for more, and compare them")), csModels(S)))).catch(() => {});
+  },
+  async cs(mid) {
+    const mine = page, S = await api("cs"); if (mine !== page) return;
+    const label = Object.fromEntries(S.matches.map(x => [x.id, csMatch(x)]));
+    if (mid) return csRead(mid, S, label[mid] || "A match", mine);
+    const busy = h("div"), grid = h("div"), lately = h("div"), draw = s => {
+      const now = s.jobs.filter(csBusy), old = s.jobs.filter(j => !csBusy(j)).slice(0, 10), where = j => `${label[j.match] || "Every match"}${j.player_name ? ", " + j.player_name : ""}`;
+      busy.replaceChildren(card("Working now", now.length ? now.map(j => csJob(j, s, where(j), () => tick())) : h("p.empty", {}, "Nothing is being reviewed.")));
+      grid.replaceChildren(card("Models and matches", csModels(s)));
+      lately.replaceChildren(old.length ? card("Lately", old.map(j => row([csTitle(s, j.model), h("div.dim", {}, `${where(j)}, ${CSDEPTH[j.depth].toLowerCase()}`)], j.status === "failed" ? state("bad", j.error || "Failed") : j.status === "cancelled" ? "Stopped" : `Took ${csTime(j.ended - (j.started || j.created))}, ${when(j.ended)}`))) : "");
+    };
+    let timer; const tick = async () => { clearTimeout(timer); if (mine !== page) return; try { const s = await api("cs"); if (mine === page) draw(s); } catch (e) { if (e.message === "signed out") return; } timer = setTimeout(tick, 5000); };
+    draw(S); show("CS reviews", "Which AI model is doing what with your Counter-Strike matches. They're GCSTV's models: the one answering the house isn't changed by anything here.", busy, csAsk(S, label, () => tick()), grid, csResults(S.bench), lately); timer = setTimeout(tick, 5000);
   },
   async voice() {
     const v = await api("voices"), mine = page, line = h("input", { value: "Hello. You've got the dentist on Tuesday at half past three.", maxLength: 300 }), player = h("audio", { controls: true, hidden: true });
@@ -300,6 +314,46 @@ function request(r, full) {
   if (full) fill(); return d;
 }
 let live = null;
+// ---- CS reviews: what GCSTV's models are doing, asked through GrevMind
+const CSDEPTH = { quick: "Quick", standard: "Standard", deep: "In depth" }, csBusy = j => j.status === "waiting" || j.status === "running";
+const csMatch = x => `${x.map_title} ${x.score_a}–${x.score_b}`, csTitle = (S, id) => S.models.find(x => x.id === id)?.title || id;
+const csTime = s => s < 90 ? Math.round(s) + " s" : s < 5400 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h", csSay = (t, names) => (t || "").replace(/\{(\d{17})\}/g, (_, s) => names[s] || "a player");
+const csJob = (j, S, where, then) => h("div.row", {}, h("div.grow", {}, csTitle(S, j.model), h("div.dim", {}, `${where}, ${CSDEPTH[j.depth].toLowerCase()}. ${j.stage || "In line"}`)), h("div.end", {}, j.status === "running" ? state("good", Math.round(100 * j.progress) + "%") : state("warn", "Waiting")), h("button", { onclick: act(async () => { await api("cs/stop", { id: j.id }); then(); }) }, "Stop"));
+function csModels(S) {
+  const now = x => x.status === "working" ? state("good", "Reviewing now") : x.waiting ? state("warn", `${x.waiting} waiting`) : state("", "Free"), loaded = x => x.place === "p2000" && S.cards?.p2000?.model ? `Now ${S.titles[S.cards.p2000.model] || S.cards.p2000.model}. ` : "";
+  return h("div.scroll", {}, h("table", {}, h("thead", {}, h("tr", {}, ["Model", "Runs on", "Now", "Test score"].map((t, i) => h(i === 3 ? "th.n" : "th", {}, t)), S.matches.map(g => h("th", {}, h("a", { href: "#cs/" + g.id }, csMatch(g)))))),
+    h("tbody", {}, S.models.map(x => h("tr", {}, h("td", {}, x.title, h("div.dim", {}, loaded(x), x.about)), h("td", {}, x.place === "cpu" ? "Processor" : "P2000"), h("td", {}, now(x)), h("td.n", {}, x.quality ?? "–", x.tested && x.tested < S.bench.situations ? h("div.dim", {}, `${x.tested} of ${S.bench.situations}`) : ""),
+      S.matches.map(g => { const d = g.done[x.id]; return h("td", {}, d ? Object.entries(d).map(([k, v]) => h("div", {}, h("a", { href: "#cs/" + g.id }, CSDEPTH[k]), h("div.dim", {}, k === "quick" ? "Match only" : `${v.n} of ${g.players + 1} parts`))) : "–"); }))))));
+}
+function csAsk(S, label, then, only) {
+  const what = select({}, only ? [[only.id, "The whole match"], ...only.people] : [["all", `All ${S.matches.length} matches`], ...S.matches.map(g => [g.id, label[g.id]])]), depth = select({}, Object.entries(S.depths).map(([k, v]) => [k, `${v[0]}: ${v[1]}`]), S.default.depth), told = h("p.dim"), go = h("button.main", {}, "Start");
+  const boxes = S.models.map(x => [x, h("input", { type: "checkbox", checked: S.default.models.includes(x.id) })]);
+  const parts = () => only ? (what.value === only.id ? (depth.value === "quick" ? 1 : only.people.length + 1) : 1) : S.matches.filter(g => what.value === "all" || g.id === what.value).reduce((n, g) => n + (depth.value === "quick" ? 1 : g.players + 1), 0);
+  const work = () => { const on = boxes.filter(([, b]) => b.checked).map(([x]) => x), cpu = on.filter(x => x.place === "cpu"), sum = cpu.reduce((n, x) => n + (x.secs[depth.value] || 0) * parts(), 0); go.disabled = !on.length; told.textContent = !on.length ? "Tick at least one model." : sum ? `About ${csTime(sum)} on the processor${cpu.length > 1 ? ", one model after another" : ""}.` : ""; };
+  const form = h("form", { onchange: work, onsubmit: act(async () => { const models = boxes.filter(([, b]) => b.checked).map(([x]) => x.id), one = only && what.value !== only.id;
+    for (const g of what.value === "all" ? S.matches : [{ id: only ? only.id : what.value }]) await api("cs/ask", { what: one ? "player" : "match", match: g.id, ...(one ? { player: what.value } : {}), models, depth: depth.value }); say("Asked. It carries on if you leave this page."); then(); }) },
+    field("What to review", what), field("How in depth", depth, ".wide"), h("div.grid.picks", {}, boxes.map(([x, b]) => h("label.check", {}, b, h("span", {}, x.title)))), go);
+  work(); return card("Ask for a review", form, told);
+}
+function csResults(b) {
+  if (!b?.models?.length) return "";
+  return card("Test results", h("p.dim", {}, `${b.situations} real situations from your matches, the same for every model. Quality is out of 100: ${b.scoring}`), h("div.scroll", {}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Model"), b.columns.map((c, i) => h(i ? "th.n" : "th", { title: c[2] || "" }, c[1])))),
+    h("tbody", {}, b.models.map(x => h("tr", {}, h("td", {}, x.title, x.situations < b.situations ? h("div.dim", {}, `${x.situations} of ${b.situations} done`) : ""), b.columns.map((c, i) => h(i ? "td.n" : "td", {}, x[c[0]] ?? "–"))))))), b.notes.map(n => h("p.dim", {}, n)));
+}
+async function csRead(mid, S, title, mine) {
+  const key = r => r.coach + "|" + r.depth, name = r => r.title + (r.depth === "standard" ? "" : ", " + CSDEPTH[r.depth].toLowerCase()), at = open["cs" + mid] ||= { on: null }, jobs = h("div"), body = h("div"); let last = "", o;
+  const point = (q, d) => h("div.row", {}, h("div.grow", {}, csSay(d.evidence[q.fact].text, o.names).replace(/^./, c => c.toUpperCase()) + ".", q.advice ? h("div.dim", {}, "Next time: " + q.advice) : ""));
+  const one = r => { const d = r.data, part = (t, k) => d[k]?.length ? [h("h3", {}, t), d[k].map(q => point(q, d))] : ""; return h("section.card.note", {}, h("h2", {}, name(r)), d.summary ? h("p", {}, csSay(d.summary, o.names)) : h("p.dim", {}, "Its summary was left out, because the facts didn't back it."), part("Strengths", "strengths"), part("Where to improve", "mistakes"), part("What mattered", "points"), d.drills?.length ? [h("h3", {}, "Practise"), d.drills.map(k => h("p", {}, o.drills[k]?.title || k))] : "", h("p.dim", {}, `${r.data.timing?.seconds ? csTime(r.data.timing.seconds) + ", " : ""}${when(r.created)}`)); };
+  const draw = () => {
+    const kinds = [...new Map(o.reviews.map(r => [key(r), r])).values()]; if (!at.on && kinds.length) at.on = new Set(kinds.map(key)); const people = [...new Set(o.reviews.filter(r => r.kind === "player").map(r => r.steamid))], groups = [["The match", o.reviews.filter(r => r.kind === "match")], ...people.map(s => [o.names[s] || "A player", o.reviews.filter(r => r.steamid === s)])];
+    jobs.replaceChildren(...(o.jobs.length ? [card("Working now", o.jobs.map(j => csBusy(j) ? csJob(j, S, j.target.split(":")[2] ? "One player" : "The whole match", load) : row(j.title, state("bad", j.error || "Failed"))))] : []));
+    body.replaceChildren(...(kinds.length ? [card("Compare", h("div.bar", {}, kinds.map(r => { const b = h("input", { type: "checkbox", checked: at.on.has(key(r)) }); b.onchange = () => { b.checked ? at.on.add(key(r)) : at.on.delete(key(r)); draw(); }; return h("label.check", {}, b, name(r)); }))), ...groups.map(([t, rs]) => [t, rs.filter(r => at.on.has(key(r)))]).filter(x => x[1].length).map(([t, rs]) => { const e = h("details.req", { open: at[t] ?? t === "The match" }, h("summary", {}, h("b", {}, t), h("span.dim", {}, `${rs.length} ${rs.length === 1 ? "review" : "reviews"}`)), h("div.scroll", {}, h("div.side", {}, rs.map(one)))); e.ontoggle = () => at[t] = e.open; return e; })] : [h("p.empty", {}, "No model has reviewed this match yet.")]));
+  };
+  let timer; const load = async () => { clearTimeout(timer); if (mine !== page) return; const got = await api("cs/match/" + mid), now = JSON.stringify(got); if (mine !== page) return; if (now !== last) { last = now; o = got; draw(); } timer = setTimeout(() => load().catch(() => {}), got.jobs.some(csBusy) ? 5000 : 20000); };
+  const g = S.matches.find(x => x.id === mid); await load(); if (mine !== page) return;
+  show(title, "Every model reads the same recorded facts. Watch the moments themselves in GCSTV.", h("p", {}, h("a", { href: "#cs" }, "All models and matches"), " · ", h("a", { href: `https://gcstv.grev.dad/#/match/${mid}?to=coach`, target: "_blank", rel: "noopener" }, "Open it in GCSTV")), jobs, g ? csAsk(S, { [mid]: title }, load, { id: mid, people: g.people || [] }) : "", body);
+}
+
 // After an update, a page that's still open is the old one. It says so rather than reloading over something half typed.
 let loaded;
 async function newer() {

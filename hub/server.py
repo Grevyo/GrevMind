@@ -2,6 +2,7 @@
 import base64, hashlib, hmac, http.client, json, mimetypes, os, pathlib, re, secrets, shutil, socket, sqlite3, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from .cs import Reviews
 from .news import News
 from .pipeline import Pipeline, Unavailable, answer
 from .projects import Projects
@@ -221,7 +222,7 @@ class Hub:
     def __init__(self, store, config):
         self.store, self.config = store, config
         self.pipeline, self.models, self.projects = Pipeline(store), Models(store, config), Projects(store)
-        self.sessions, self.failed, self.linked, self.news = {}, [], {}, News(self)
+        self.sessions, self.failed, self.linked, self.news, self.cs = {}, [], {}, News(self), Reviews(config)
         self.lock, self.robots, self.bridges, self.said_lately = threading.Lock(), Robots(), {}, {}
         for d in store.rows("SELECT id FROM devices"):
             if (b := store.setting("bridge:" + d["id"])) and b.get("on"): self.bridge(d["id"]).start(b["address"])
@@ -620,6 +621,7 @@ class ControlDoor(Base):
 
     def read(self, hub, what, q):
         s = hub.store
+        if what == "cs" or what.startswith("cs/"): return self.send(*hub.cs.read(what[3:]))
         if what == "overview": return self.send(200, hub.overview())
         if what == "requests":
             rows = hub.search(q)
@@ -741,6 +743,7 @@ class ControlDoor(Base):
             device = {"id": asked["id"], "name": asked["name"], "permissions": json.loads(asked["permissions"])} if asked else {"id": "control-centre", "name": "Control Centre", "permissions": list(PERMISSIONS)}
             # From here everything is a rehearsal: nothing in the house changes.
             return self.send(200, hub.pipeline.handle(device, b.get("text"), b.get("member"), dry=True, direct=bool(b.get("direct")), model=b.get("model") if b.get("model") in hub.config["models"] else None))
+        if what.startswith("cs/"): return self.send(*hub.cs.change(what[3:], b))
         if what == "requests/delete": return self.send(200, {"deleted": s.run("DELETE FROM events WHERE request_id=?", b["id"]) and s.run("DELETE FROM requests WHERE id=?", b["id"])})
         if what == "memories/add": return self.send(200, dict(zip(("id", "outcome"), hub.pipeline.memory.add(b.get("owner") or FAMILY, str(b.get("text") or ""), b.get("kind") or "fact", b.get("subject"), "added in the Control Centre"))))
         if what == "memories/correct": return self.send(200, {"id": hub.pipeline.memory.correct(b["id"], str(b.get("text") or ""))})
